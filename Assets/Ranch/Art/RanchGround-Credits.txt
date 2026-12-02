@@ -1,0 +1,6 @@
+RanchGround.png includes adapted grass and dirt tiles and scenery sprites from
+Ninja Adventure by Pixel-Boy and AAA, released under CC0 1.0 Universal.
+
+Asset pack and license: https://pixel-boy.itch.io/ninja-adventure-asset-pack
+Source tile sheets: https://github.com/pixel-boy/NinjaAdventure/tree/6ac78232d5aedcc85ce5f27d060ea92366f7c24a/content/map
+License: https://creativecommons.org/publicdomain/zero/1.0/
