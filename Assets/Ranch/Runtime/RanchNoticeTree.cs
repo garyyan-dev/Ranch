@@ -49,9 +49,10 @@ namespace BorderCollieRanch
             Wheat.SetLeafCount(run.Produce);
             Corn.SetLeafCount(run.Corn);
             int sellableSheep = 0;
-            foreach (Sheep sheep in run.Flock)
-                if (sheep.Adult && sheep.Breed != SheepBreed.Leader)
-                    sellableSheep++;
+            if (!run.CanTradeWhileGrazing)
+                foreach (Sheep sheep in run.Flock)
+                    if (sheep.Adult && sheep.Breed != SheepBreed.Leader)
+                        sellableSheep++;
             Sheep.SetLeafCount(sellableSheep);
         }
     }
@@ -61,12 +62,12 @@ namespace BorderCollieRanch
         public readonly int Shear, Harvest, Grain, Wool;
         public bool Any => Shear + Harvest + Grain + Wool > 0;
 
-        public RanchPendingWork(RanchSession run, RanchConfig config)
+        public RanchPendingWork(RanchSession run, RanchConfig config, bool includeSales = true)
         {
             Shear = run.Flock.Count(sheep => sheep.CanShear(config));
-            Harvest = run.Crop == CropStage.Ready ? run.CropPlantsRemaining : 0;
-            Grain = run.Produce + run.Corn;
-            Wool = run.Wool;
+            Harvest = (run.Crop == CropStage.Ready ? run.CropPlantsRemaining : 0) + run.Land.ReadyYield(run.Day);
+            Grain = includeSales ? run.Produce + run.Corn : 0;
+            Wool = includeSales ? run.Wool : 0;
         }
     }
 }

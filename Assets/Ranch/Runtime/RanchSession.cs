@@ -6,7 +6,7 @@ namespace BorderCollieRanch
     public enum DayPhase { Morning, Outbound, Returning, Evening, Completed }
     public enum CropStage { Empty, Growing, Ready }
     public enum CropKind { Wheat, Corn }
-    public enum Trade { SellWool, SellCrop, SellAdult, BuySeed, BuyLamb, Expand, KeepSeed, BuyCornSeed, SellCorn }
+    public enum Trade { SellWool, SellCrop, SellAdult, BuySeed, BuyLamb, Expand, KeepSeed, BuyCornSeed, SellCorn, BuyMeal, BuyDogFood, BuySapling }
     public enum RanchWeather { Clear, Rain, Wind }
     public enum SheepBreed { Woolly, Leader, BlackHead, BareHead }
     public enum PenIdle { None, Lying, Grooming, Wandering }
@@ -15,7 +15,7 @@ namespace BorderCollieRanch
     {
         public const float MaturityGlowSeconds = 2.1f;
         public readonly int Id;
-        public readonly string Name;
+        public string Name { get; internal set; }
         public SheepBreed Breed => Id switch { 1 => SheepBreed.Leader, 2 => SheepBreed.BlackHead, 3 => SheepBreed.BareHead, _ => SheepBreed.Woolly };
         public bool Adult { get; private set; }
         public int GrowthDays { get; private set; }
@@ -143,9 +143,12 @@ namespace BorderCollieRanch
         public const int FinalDay = 10;
         public const int SeedWheatCost = 6;
         public const int FeedWheatCost = 3;
+        public const int MarketOrderDay = OpeningDays + 1;
         public const int MarketOrderWool = 2;
         public const int MarketOrderReward = 16;
         public const float GrassPerPatch = 4f;
+        internal const int StartingSheepCount = 6;
+        internal const int AnimalNameLimit = 8;
         readonly List<Sheep> flock = new();
         readonly List<Sheep> grewToday = new();
         readonly RanchConfig config;
@@ -158,11 +161,16 @@ namespace BorderCollieRanch
         float cropGrowth;
 
         public int Day { get; private set; } = 1;
+        internal RanchEnergy Energy { get; } = new();
+        internal RanchLand Land { get; } = new();
         public string SeasonId { get; private set; } = System.Guid.NewGuid().ToString("N");
         public RanchScore FinalScore { get; internal set; }
         public DayPhase Phase { get; private set; } = DayPhase.Morning;
         public bool CanReviewOpening => Day == OpeningDays && Phase == DayPhase.Evening;
-        public bool CanPreviewMarketOrder => CanReviewOpening && !MarketOrderDelivered;
+        public bool CanPreviewMarketOrder => Day < MarketOrderDay && !MarketOrderDelivered;
+        public bool WoolSaleNeedsConfirmation => !MarketOrderDelivered && Wool > 0 && Wool <= MarketOrderWool;
+        public bool CanTradeWhileGrazing => Phase == DayPhase.Outbound && flock.Exists(sheep => sheep.GrazedSeconds > 0f);
+        public bool MarketOpen => Phase == DayPhase.Evening || CanTradeWhileGrazing;
         public bool CanStartReturn => Phase == DayPhase.Outbound && GrazedCount == flock.Count;
         public bool CanFinishSeason => Day == FinalDay && Phase == DayPhase.Evening && HomeCount == flock.Count;
         public bool SeasonCompleted => Phase == DayPhase.Completed;
@@ -189,6 +197,7 @@ namespace BorderCollieRanch
         public string CropName => CropKind == CropKind.Corn ? "玉米" : "小麦";
         public DogBreed ActiveDog { get; private set; }
         int ownedDogs = 1;
+        readonly string[] dogNames = new string[RanchDog.BreedCount];
         public int Capacity => config.startingCapacity + (Expanded ? config.expansionSlots : 0);
         public bool Expanded { get; private set; }
         public CropStage Crop { get; private set; } = CropStage.Ready;
@@ -250,6 +259,7 @@ namespace BorderCollieRanch
         {
             Day = Day, SeasonId = SeasonId, FinalScore = FinalScore, Phase = Phase, Coins = Coins, Wool = Wool, Produce = Produce, Seeds = Seeds,
             Corn = Corn, CornSeeds = CornSeeds, CropKind = CropKind, ActiveDog = ActiveDog, OwnedDogs = ownedDogs,
+            DogNames = (string[])dogNames.Clone(), Energy = Energy.Capture(), Land = Land.Capture(),
             Expanded = Expanded, Crop = Crop, CropReadyDay = CropReadyDay, CropGrowth = cropGrowth,
             CropPlantsRemaining = CropPlantsRemaining, CropPlants = (bool[])cropPlants.Clone(),
             PastureGrass = (float[])pastureGrass.Clone(), CompletedRoundTrips = CompletedRoundTrips,
@@ -271,6 +281,8 @@ namespace BorderCollieRanch
             if (SeasonCompleted && save.FinalScore?.SeasonId == SeasonId)
                 FinalScore = save.FinalScore;
             Coins = save.Coins;
+            Energy.Restore(save.Energy);
+            Land.Restore(save.Land);
             Wool = save.Wool;
             Produce = save.Produce;
             Seeds = save.Seeds;
@@ -279,14 +291,18 @@ namespace BorderCollieRanch
             CropKind = save.CropKind;
             ownedDogs = save.OwnedDogs | 1;
             ActiveDog = OwnsDog(save.ActiveDog) ? save.ActiveDog : DogBreed.BorderCollie;
+            if (save.DogNames != null)
+                for (int i = 0; i < Mathf.Min(save.DogNames.Length, dogNames.Length); i++)
+                    TryRenameDog((DogBreed)i, save.DogNames[i]);
             Expanded = save.Expanded;
             Crop = save.Crop;
             CropReadyDay = save.CropReadyDay;
             cropGrowth = save.CropGrowth;
             CropPlantsRemaining = save.CropPlantsRemaining;
             save.CropPlants.CopyTo(cropPlants, 0);
+            System.Array.Fill(pastureGrass, GrassPerPatch);
             save.PastureGrass.CopyTo(pastureGrass, 0);
-            if (save.PastureWear?.Length == pastureWear.Length)
+            if (save.PastureWear?.Length is RanchMap.OriginalGrassPatchCount or RanchMap.GrassPatchCount)
                 save.PastureWear.CopyTo(pastureWear, 0);
             else
                 for (int i = 0; i < pastureWear.Length; i++)
@@ -405,7 +421,7 @@ namespace BorderCollieRanch
 
         public void ObserveSheep(Sheep sheep)
         {
-            if (sheep.Id > 6 && sheep.GrazedToday)
+            if (sheep.Id > StartingSheepCount && sheep.GrazedToday)
                 purchaseUsed = true;
         }
 
@@ -426,12 +442,14 @@ namespace BorderCollieRanch
                 return "等小羊回到羊圈，就能在食槽喂它。";
             if (sheep.LastFeedDay == Day)
                 return "这只小羊今天已经吃过小麦了。";
+            if (!Energy.CanWork(RanchWork.Feed))
+                return "体力不足，回屋休息或吃饭。";
             return Produce < FeedWheatCost ? $"喂食需要 {FeedWheatCost} 株小麦。" : null;
         }
 
         public bool TryFeed(Sheep sheep)
         {
-            if (FeedBlock(sheep) != null)
+            if (FeedBlock(sheep) != null || !Energy.TryWork(RanchWork.Feed))
                 return false;
             Produce -= FeedWheatCost;
             if (sheep.Feed(Day, config))
@@ -440,9 +458,20 @@ namespace BorderCollieRanch
             return true;
         }
 
+        public string MarketOrderBlock()
+        {
+            if (MarketOrderDelivered)
+                return "订单已经交付。";
+            if (Day < MarketOrderDay)
+                return $"第 {MarketOrderDay} 天收牧后开放交付。";
+            if (Phase != DayPhase.Evening)
+                return "今天收牧关门后可以交付。";
+            return Wool < MarketOrderWool ? $"现有 {Wool} 份羊毛，交付需要 {MarketOrderWool} 份。" : null;
+        }
+
         public bool TryDeliverMarketOrder()
         {
-            if (!HillUnlocked || MarketOrderDelivered || Phase != DayPhase.Evening || Wool < MarketOrderWool)
+            if (MarketOrderBlock() != null)
                 return false;
             Wool -= MarketOrderWool;
             Coins += MarketOrderReward;
@@ -461,6 +490,7 @@ namespace BorderCollieRanch
             }
         }
 
+        internal bool GrassCovered(int index) => Land.Occupied(RanchMap.LandCell(RanchMap.GrassPatchPosition(index)));
         public float GrassRemaining(int index) => pastureGrass[index] / GrassPerPatch;
 
         public (int River, int Hill) PastureGrassPercentages()
@@ -469,13 +499,14 @@ namespace BorderCollieRanch
             int hillPatches = 0;
             for (int i = 0; i < pastureGrass.Length; i++)
             {
+                float remaining = GrassCovered(i) ? 0f : GrassRemaining(i);
                 if (RanchMap.OnHill(i))
                 {
-                    hill += GrassRemaining(i);
+                    hill += remaining;
                     hillPatches++;
                 }
                 else
-                    river += GrassRemaining(i);
+                    river += remaining;
             }
 
             return (Mathf.RoundToInt(100f * river / (pastureGrass.Length - hillPatches)),
@@ -484,7 +515,7 @@ namespace BorderCollieRanch
 
         public float GrassWear(int index) => pastureWear[index];
         public bool GrazablePatch(int index) => index >= 0 && pastureGrass[index] > 0f &&
-            (HillUnlocked || !RanchMap.OnHill(index));
+            (HillUnlocked || !RanchMap.OnHill(index)) && !GrassCovered(index);
 
         public bool GrazePasture(Sheep sheep, float seconds)
         {
@@ -587,7 +618,7 @@ namespace BorderCollieRanch
         public bool TryShear(Sheep sheep)
         {
             if (Phase != DayPhase.Evening || !flock.Contains(sheep) || !sheep.CanShear(config) ||
-                !RanchMap.InPen(sheep.Position, Expanded))
+                !RanchMap.InPen(sheep.Position, Expanded) || !Energy.TryWork(RanchWork.Shear))
                 return false;
             sheep.Shear();
             Wool++;
@@ -602,6 +633,8 @@ namespace BorderCollieRanch
             switch (Crop)
             {
                 case CropStage.Ready:
+                    if (!Energy.TryWork(RanchWork.Harvest))
+                        return false;
                     Crop = CropStage.Empty;
                     if (CropKind == CropKind.Corn)
                         Corn += CropPlantsRemaining;
@@ -623,7 +656,7 @@ namespace BorderCollieRanch
 
         public bool TrySow(CropKind kind)
         {
-            if (!CanSowToday || Crop != CropStage.Empty || (kind == CropKind.Wheat ? Seeds : CornSeeds) == 0)
+            if (!CanSowToday || Crop != CropStage.Empty || (kind == CropKind.Wheat ? Seeds : CornSeeds) == 0 || !Energy.TryWork(RanchWork.Sow))
                 return false;
             if (kind == CropKind.Wheat)
                 Seeds--;
@@ -640,7 +673,111 @@ namespace BorderCollieRanch
         static int SalePrice(int quantity, int maximum) => quantity == 0 ? 0 :
             (int)System.Math.Clamp((long)quantity * maximum / RanchMap.CropPlantCount, 1, int.MaxValue);
 
+        static int LandCost(LandTool tool) => tool switch
+        {
+            LandTool.Till => 4,
+            LandTool.Tree => 8,
+            LandTool.Harvest => 5,
+            LandTool.Wheat or LandTool.Corn => 6,
+            _ => 0
+        };
+
+        internal string LandBlock(LandTool tool, Vector2Int cell)
+        {
+            if (SeasonCompleted)
+                return "本季牧场已经结算。";
+            if (!RanchMap.BuildableLand(cell))
+                return "请选择桥东空旷的草地。";
+            if (!HillUnlocked && RanchMap.OnHill(RanchMap.LandCenter(cell)))
+                return "山坡草场第 4 天开放。";
+
+            bool occupied = Land.Tiles.TryGetValue(cell, out RanchLandTile tile);
+            string blocked = tool switch
+            {
+                LandTool.Till when occupied => "这格已经开垦或种了树。",
+                LandTool.Tree when occupied => "树苗需要一格空草地。",
+                LandTool.Tree when Land.Saplings == 0 => "树苗用完了，可到集市购买。",
+                LandTool.Wheat or LandTool.Corn when !occupied || tile.Plant != LandPlant.None => "请先开垦一格空农田。",
+                LandTool.Wheat or LandTool.Corn when !CanSowToday => "本季剩余天数不足，庄稼来不及成熟。",
+                LandTool.Wheat when Seeds == 0 => "小麦种子用完了。",
+                LandTool.Corn when CornSeeds == 0 => "玉米种子用完了。",
+                LandTool.Harvest when !tile.ReadyToHarvest(Day) => tile.Plant is (LandPlant.Wheat or LandPlant.Corn)
+                    ? $"第 {tile.ReadyDay} 天可以收割。" : "这格没有可收割的庄稼。",
+                LandTool.RestoreGrass when !occupied || tile.Plant is (LandPlant.Wheat or LandPlant.Corn) => "空农田和树木可以恢复成草地。",
+                _ => null
+            };
+            return blocked ?? (Energy.Player < LandCost(tool) ? "体力不足，回屋休息或吃饭。" : null);
+        }
+
+        internal bool TryUseLandTool(LandTool tool, Vector2Int cell)
+        {
+            if (LandBlock(tool, cell) != null || !Energy.TrySpendPlayer(LandCost(tool)))
+                return false;
+            switch (tool)
+            {
+                case LandTool.Till:
+                    Land.Dig(cell);
+                    break;
+                case LandTool.Wheat:
+                    Seeds--;
+                    Land.Sow(cell, LandPlant.Wheat, Day + config.cropDays);
+                    break;
+                case LandTool.Corn:
+                    CornSeeds--;
+                    Land.Sow(cell, LandPlant.Corn, Day + config.cropDays);
+                    break;
+                case LandTool.Tree:
+                    Land.PlantTree(cell, Day);
+                    break;
+                case LandTool.Harvest:
+                    if (Land.Tiles[cell].Plant == LandPlant.Wheat)
+                        Produce += RanchLand.CropYield;
+                    else
+                        Corn += RanchLand.CropYield;
+                    Land.Sow(cell, LandPlant.None, 0);
+                    Harvested = purchaseUsed = true;
+                    break;
+                case LandTool.RestoreGrass:
+                    Land.RestoreGrass(cell);
+                    break;
+            }
+            return true;
+        }
+
         public bool OwnsDog(DogBreed breed) => RanchDog.IsValid(breed) && (ownedDogs & (1 << (int)breed)) != 0;
+
+        internal string DogName(DogBreed breed) => RanchDog.DisplayName(breed, dogNames);
+        internal string PurchasedSheepName(int id) => FindPurchasedSheep(id)?.Name;
+
+        internal bool TryRenameSheep(int id, string value)
+        {
+            Sheep sheep = FindPurchasedSheep(id);
+            if (sheep == null || !TryAnimalName(value, out string name))
+                return false;
+            sheep.Name = name;
+            return true;
+        }
+
+        internal bool TryRenameDog(DogBreed breed, string value)
+        {
+            if (!OwnsDog(breed) || !TryAnimalName(value, out string name))
+                return false;
+            dogNames[(int)breed] = name;
+            return true;
+        }
+
+        Sheep FindPurchasedSheep(int id) => id > StartingSheepCount ? flock.Find(sheep => sheep.Id == id) : null;
+
+        static bool TryAnimalName(string value, out string name)
+        {
+            name = value?.Trim();
+            if (string.IsNullOrEmpty(name) || name.Length > AnimalNameLimit)
+                return false;
+            foreach (char character in name)
+                if (!char.IsLetterOrDigit(character) && character != ' ')
+                    return false;
+            return true;
+        }
 
         public string DogTradeBlock(DogBreed breed)
         {
@@ -666,8 +803,10 @@ namespace BorderCollieRanch
 
         public string TradeBlock(Trade trade, Sheep sheep = null)
         {
-            if (Phase != DayPhase.Evening)
-                return "收牧关门后，集市才开始交易。";
+            if (!MarketOpen)
+                return "羊开始吃草后，或收牧关门后，可以交易。";
+            if (Phase != DayPhase.Evening && trade is (Trade.SellAdult or Trade.BuyLamb or Trade.Expand))
+                return "收牧关门后可以交易羊只和扩建羊圈。";
 
             switch (trade)
             {
@@ -689,6 +828,12 @@ namespace BorderCollieRanch
                     return Coins < config.seedPrice ? "金币不足。" : null;
                 case Trade.BuyCornSeed:
                     return Coins < config.cornSeedPrice ? "金币不足。" : null;
+                case Trade.BuyMeal:
+                    return Coins < RanchEnergy.MealPrice ? "金币不足。" : null;
+                case Trade.BuyDogFood:
+                    return Coins < RanchEnergy.DogFoodPrice ? "金币不足。" : null;
+                case Trade.BuySapling:
+                    return Coins < RanchLand.TreePrice ? "金币不足。" : null;
                 case Trade.KeepSeed:
                     return Produce < SeedWheatCost ? $"留种需要 {SeedWheatCost} 株小麦。" : null;
                 case Trade.BuyLamb:
@@ -704,9 +849,9 @@ namespace BorderCollieRanch
             }
         }
 
-        public bool TryTrade(Trade trade, Sheep sheep = null)
+        public bool TryTrade(Trade trade, Sheep sheep = null, bool confirmedWoolSale = false)
         {
-            if (TradeBlock(trade, sheep) != null)
+            if (TradeBlock(trade, sheep) != null || trade == Trade.SellWool && WoolSaleNeedsConfirmation && !confirmedWoolSale)
                 return false;
 
             switch (trade)
@@ -739,6 +884,18 @@ namespace BorderCollieRanch
                     Coins -= config.cornSeedPrice;
                     CornSeeds++;
                     break;
+                case Trade.BuyMeal:
+                    Coins -= RanchEnergy.MealPrice;
+                    Energy.AddMeal();
+                    break;
+                case Trade.BuyDogFood:
+                    Coins -= RanchEnergy.DogFoodPrice;
+                    Energy.AddDogFood();
+                    break;
+                case Trade.BuySapling:
+                    Coins -= RanchLand.TreePrice;
+                    Land.AddSapling();
+                    break;
                 case Trade.KeepSeed:
                     Produce -= SeedWheatCost;
                     Seeds++;
@@ -746,7 +903,7 @@ namespace BorderCollieRanch
                 case Trade.BuyLamb:
                     Coins -= config.lambPrice;
                     int id = ++nextId;
-                    Sheep lamb = new(id, $"小羊 {id - 6}", false, 0);
+                    Sheep lamb = new(id, $"小羊 {id - StartingSheepCount}", false, 0);
                     lamb.ResetDay(PenSpot(flock.Count));
                     flock.Add(lamb);
                     lambsBoughtTonight++;

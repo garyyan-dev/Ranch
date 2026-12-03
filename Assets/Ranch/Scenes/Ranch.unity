@@ -151,6 +151,7 @@ MonoBehaviour:
   config: {fileID: 11400000, guid: c0829eb24c36c46b79ca6e41b7e8c6d5, type: 2}
   worldCamera: {fileID: 1227861688}
   terrain: {fileID: 2800000, guid: 3ec3596028b95483c876aabee154c0e1, type: 3}
+  eastMeadow: {fileID: 2800000, guid: 17ad5559bba44717be37d3bb06a8dacc, type: 3}
   sprites: {fileID: 2800000, guid: 65d4df0ebe8eb419fadcea7be18f187d, type: 3}
   chineseFont: {fileID: 12800000, guid: e2c54027fe76f4e6585996cd0693669f, type: 3}
   hudPrefab: {fileID: 1197272196168553700, guid: 117ae8818471843d4a206d63d0f74bb8, type: 3}

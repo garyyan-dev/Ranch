@@ -11,7 +11,7 @@ namespace BorderCollieRanch
         readonly Font font;
         readonly RectTransform listRoot;
         readonly RectTransform detail;
-        readonly Text balance, feedback, receipt;
+        readonly Text balance, grazingStatus, feedback, receipt;
         readonly Button buyTab, sellTab;
         readonly Text sellCount;
         readonly Text[] categoryCounts = new Text[5];
@@ -23,11 +23,11 @@ namespace BorderCollieRanch
         bool selling;
         int category;
 
-        enum Category { All, Seeds, Livestock, Dogs, Produce, Wool, Orders }
+        enum Category { All, Seeds, Livestock, Dogs, Food, Produce, Wool, Orders }
 
         static readonly (Category Value, string Label)[] BuyCategories =
         {
-            (Category.All, "全部"), (Category.Seeds, "种子"), (Category.Livestock, "羊与设施"), (Category.Dogs, "牧犬")
+            (Category.All, "全部"), (Category.Seeds, "种子"), (Category.Livestock, "羊与设施"), (Category.Dogs, "牧犬"), (Category.Food, "口粮")
         };
         static readonly (Category Value, string Label)[] SellCategories =
         {
@@ -37,9 +37,9 @@ namespace BorderCollieRanch
 
         sealed class Listing
         {
-            public string Key, Name, Price, Badge, Description, ActionLabel, Blocked;
+            public string Key, Name, Price, Badge, Description, ActionLabel, Blocked, Confirmation;
             public Sprite Picture;
-            public Action Action;
+            public Action<bool> Action;
         }
 
         public RanchMarketPanel(RanchGame game, RectTransform pane, Font font, Sprite rounded, UnityEngine.Events.UnityAction close)
@@ -47,6 +47,7 @@ namespace BorderCollieRanch
             this.game = game;
             this.font = font;
             RanchUi.Text(pane, font, "集市", new Vector2(25, -15), new Vector2(230, 56), 36, RanchUi.Cream, true);
+            grazingStatus = RanchUi.Text(pane, font, "", new Vector2(170, -24), new Vector2(395, 36), 17, RanchUi.Soft);
             balance = RanchUi.Text(pane, font, "", new Vector2(671, -25), new Vector2(220, 42), 18, RanchUi.Gold, true,
                 TextAnchor.MiddleRight);
             RanchUi.Button(pane, font, "离开集市", new Vector2(913, -25), new Vector2(116, 42), close);
@@ -70,6 +71,13 @@ namespace BorderCollieRanch
             feedback.verticalOverflow = VerticalWrapMode.Overflow;
             receipt = RanchUi.Text(speech, font, "", new Vector2(75, -81), new Vector2(264, 24), 14, RanchUi.Soft);
             Rebuild();
+        }
+
+        public void RefreshGrazing(RanchSession run)
+        {
+            string text = run.CanTradeWhileGrazing ? $"放牧继续中 · 已吃饱 {run.GrazedCount} / {run.Flock.Count} 只" : "";
+            if (grazingStatus.text != text)
+                grazingStatus.text = text;
         }
 
         public void Speak(string message, string transaction)
@@ -101,6 +109,7 @@ namespace BorderCollieRanch
         {
             RanchSession run = game.Sim.Session;
             RanchConfig config = game.Sim.Config;
+            RefreshGrazing(run);
             balance.text = $"金币 {run.Coins}    羊圈 {run.Flock.Count}/{run.Capacity}";
             StyleTab(buyTab, !selling);
             StyleTab(sellTab, selling);
@@ -131,22 +140,26 @@ namespace BorderCollieRanch
             listings.Clear();
             if (selling)
             {
-                TradeItem(Trade.SellWool, "羊毛", $"+{config.woolPrice} 金币", "毛", $"现有 {run.Wool} 份，每次出售 1 份。 ");
+                int orderWool = RanchSession.MarketOrderWool;
+                string woolStock = $"现有 {run.Wool} 份，每次出售 1 份。";
+                string orderComparison = $"{orderWool} 份直卖得 {orderWool * config.woolPrice} 金币，交单得 {RanchSession.MarketOrderReward} 金币。";
+                string saleWarning = run.WoolSaleNeedsConfirmation
+                    ? $"出售后剩 {run.Wool - 1} 份。林姨的订单需要 {orderWool} 份。" : null;
+                TradeItem(Trade.SellWool, "羊毛", $"+{config.woolPrice} 金币", "毛",
+                    run.MarketOrderDelivered ? woolStock : $"{woolStock}\n可留 {orderWool} 份给林姨。{orderComparison}", confirmation: saleWarning);
                 TradeItem(Trade.SellCrop, "小麦", $"+{run.CropSalePrice} 金币", "麦", $"现有 {run.Produce} 株，卖出全部小麦。", game.CropPortrait(CropKind.Wheat));
                 TradeItem(Trade.SellCorn, "玉米", $"+{run.CornSalePrice} 金币", "米", $"现有 {run.Corn} 株，卖出全部玉米。", game.CropPortrait(CropKind.Corn));
                 TradeItem(Trade.KeepSeed, "小麦留种", $"−{RanchSession.SeedWheatCost} 株小麦", "种", "从库存小麦中留下 1 份种子。", game.CropPortrait(CropKind.Wheat));
                 bool orderPreview = run.CanPreviewMarketOrder;
-                if (Includes(Category.Orders) && (orderPreview || run.HillUnlocked && !run.MarketOrderDelivered))
+                if (Includes(Category.Orders) && !run.MarketOrderDelivered)
                     listings.Add(new Listing
                     {
-                        Key = "order", Name = orderPreview ? "明日羊毛订单" : "羊毛订单",
+                        Key = "order", Name = orderPreview ? $"第 {RanchSession.MarketOrderDay} 天订单" : "羊毛订单",
                         Price = $"+{RanchSession.MarketOrderReward} 金币", Badge = "单",
                         ActionLabel = orderPreview ? "待开放" : "交付订单",
-                        Description = orderPreview
-                            ? $"第 {RanchSession.OpeningDays + 1} 天起，可交给林姨 {RanchSession.MarketOrderWool} 份羊毛。\n今晚直接卖，这些羊毛值 {RanchSession.MarketOrderWool * config.woolPrice} 金币。"
-                            : $"把 {RanchSession.MarketOrderWool} 份羊毛交给林姨。",
-                        Action = game.DeliverMarketOrder,
-                        Blocked = orderPreview ? "明晚收牧后开放交付。" : run.Wool < RanchSession.MarketOrderWool ? "羊毛数量不足。" : null
+                        Description = $"交给林姨 {orderWool} 份羊毛。{orderComparison}\n订单可选，未交付不扣分。",
+                        Action = _ => game.DeliverMarketOrder(),
+                        Blocked = run.MarketOrderBlock()
                     });
                 if (Includes(Category.Livestock))
                 {
@@ -159,6 +172,12 @@ namespace BorderCollieRanch
             {
                 TradeItem(Trade.BuySeed, "小麦种子", $"{config.seedPrice} 金币", "麦", "播种日记为第 1 天，第 3 天成熟。", game.CropPortrait(CropKind.Wheat));
                 TradeItem(Trade.BuyCornSeed, "玉米种子", $"{config.cornSeedPrice} 金币", "米", "在空的庄稼地播种。收获的玉米单独入包。", game.CropPortrait(CropKind.Corn));
+                TradeItem(Trade.BuySapling, "树苗", $"{RanchLand.TreePrice} 金币", "树",
+                    $"现有 {run.Land.Saplings} 株。用种树工具栽在空草地上，{RanchLand.TreeDays} 天后长成树。");
+                TradeItem(Trade.BuyMeal, "餐食", $"{RanchEnergy.MealPrice} 金币", "餐",
+                    $"现有 {run.Energy.Meals} 份。回屋在餐桌吃一份，恢复 {RanchEnergy.MealGain} 点体力。");
+                TradeItem(Trade.BuyDogFood, "狗粮", $"{RanchEnergy.DogFoodPrice} 金币", "犬",
+                    $"现有 {run.Energy.DogFood} 份。回屋在狗碗喂一份，给出勤的牧犬恢复 {RanchEnergy.MealGain} 点体力。");
                 TradeItem(Trade.BuyLamb, "小羊", $"{config.lambPrice} 金币", "羊", "小羊买下后会立刻出现在羊圈。 ");
                 TradeItem(Trade.Expand, "扩建羊圈", $"{config.expansionPrice} 金币", "栏", $"给羊圈增加 {config.expansionSlots} 个位置。 ");
                 if (Includes(Category.Dogs))
@@ -173,7 +192,7 @@ namespace BorderCollieRanch
                             Key = breed.ToString(), Name = dog.Name, Price = active ? "出勤中" : owned ? "已拥有" : $"{dog.Price} 金币",
                             Picture = game.DogPortrait(breed), ActionLabel = active ? "出勤中" : owned ? "设为伙伴" : "购买并出勤",
                             Description = $"{dog.Description}\n速度 {dog.Speed:0.#}    范围 {dog.Range:0.##}    驱赶力 {dog.Drive:0.##}",
-                            Blocked = run.DogTradeBlock(breed), Action = () => game.RecruitDog(breed)
+                            Blocked = run.DogTradeBlock(breed), Action = _ => game.RecruitDog(breed)
                         });
                     }
                 }
@@ -198,11 +217,13 @@ namespace BorderCollieRanch
 
             bool Includes(Category value) => filter == Category.All || filter == value;
 
-            void TradeItem(Trade trade, string name, string price, string badge, string description, Sprite picture = null, Sheep sheep = null)
+            void TradeItem(Trade trade, string name, string price, string badge, string description,
+                Sprite picture = null, Sheep sheep = null, string confirmation = null)
             {
                 Category group = trade switch
                 {
-                    Trade.BuySeed or Trade.BuyCornSeed => Category.Seeds,
+                    Trade.BuySeed or Trade.BuyCornSeed or Trade.BuySapling => Category.Seeds,
+                    Trade.BuyMeal or Trade.BuyDogFood => Category.Food,
                     Trade.SellCrop or Trade.SellCorn or Trade.KeepSeed => Category.Produce,
                     Trade.SellWool => Category.Wool,
                     _ => Category.Livestock
@@ -214,7 +235,8 @@ namespace BorderCollieRanch
                 {
                     Key = sheep == null ? trade.ToString() : $"sheep-{sheep.Id}", Name = name, Price = price, Badge = badge,
                     Description = description, Picture = picture, ActionLabel = label,
-                    Blocked = run.TradeBlock(trade, sheep), Action = () => game.MakeTrade(trade, sheep)
+                    Blocked = run.TradeBlock(trade, sheep), Confirmation = confirmation,
+                    Action = confirmed => game.MakeTrade(trade, sheep, confirmed)
                 });
             }
         }
@@ -267,7 +289,7 @@ namespace BorderCollieRanch
             Show(item);
         }
 
-        void Show(Listing item)
+        void Show(Listing item, bool confirming = false)
         {
             Retire(selection);
             selection = RanchUi.Rect(detail, "选中商品", RanchUi.Left, Vector2.zero, detail.sizeDelta);
@@ -277,9 +299,19 @@ namespace BorderCollieRanch
             RanchUi.Text(selection, font, item.Price, new Vector2(123, -66), new Vector2(211, 34), 20, RanchUi.Gold, true);
             Text description = RanchUi.Text(selection, font, item.Description, new Vector2(16, -116), new Vector2(320, 78), 18, RanchUi.Cream);
             description.horizontalOverflow = HorizontalWrapMode.Wrap;
-            RanchUi.Text(selection, font, item.Blocked ?? "", new Vector2(18, -194), new Vector2(320, 31), 16, RanchUi.Soft);
-            Button checkout = RanchUi.Button(selection, font, item.ActionLabel, new Vector2(16, -239), new Vector2(324, 48),
-                () => { item.Action(); Rebuild(); }, true);
+            RanchUi.Text(selection, font, item.Blocked ?? (confirming ? item.Confirmation : ""),
+                new Vector2(18, -194), new Vector2(320, 31), 16, confirming ? RanchUi.Gold : RanchUi.Soft);
+            Button checkout = RanchUi.Button(selection, font, confirming ? "仍然出售" : item.ActionLabel,
+                new Vector2(16, -239), new Vector2(324, 48), () =>
+                {
+                    if (item.Confirmation != null && !confirming)
+                    {
+                        Show(item, true);
+                        return;
+                    }
+                    item.Action(confirming);
+                    Rebuild();
+                }, true);
             checkout.interactable = item.Blocked == null;
         }
 

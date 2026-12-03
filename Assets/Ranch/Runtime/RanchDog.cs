@@ -27,7 +27,14 @@ namespace BorderCollieRanch
             Description = description;
         }
 
+        internal static int BreedCount => Dogs.Length;
         public static bool IsValid(DogBreed breed) => (uint)breed < Dogs.Length;
         public static RanchDog For(DogBreed breed) => Dogs[(int)breed];
+
+        internal static string DisplayName(DogBreed breed, string[] names)
+        {
+            int index = (int)breed;
+            return names != null && index < names.Length && !string.IsNullOrEmpty(names[index]) ? names[index] : For(breed).Name;
+        }
     }
 }

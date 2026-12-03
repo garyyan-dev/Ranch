@@ -28,6 +28,8 @@ namespace BorderCollieRanch
         readonly Sprite rounded;
         readonly RectTransform root;
         readonly RanchHudLayout layout;
+        readonly RanchEnergyMeter playerEnergy, dogEnergy;
+        readonly RanchLandHud landHud;
         readonly RectTransform growthCard;
         readonly Text growthTitle;
         readonly Text growthDetail;
@@ -59,10 +61,11 @@ namespace BorderCollieRanch
         float growthUntil;
         Modal panelParent;
 
-        public enum Modal { None, Market, Pause, Summary, Inventory, Guide, Feed, Story, Sow, Result, FinalPreview, Ranking }
+        public enum Modal { None, Market, Pause, Summary, Inventory, Guide, Feed, Story, Sow, Result, FinalPreview, Ranking, AnimalName }
         public Modal ActiveModal { get; private set; }
+        RanchInventoryPanel.Tab nameReturnTab;
 
-        public RanchHud(RanchGame game, Font font, Texture2D terrain, RanchHudLayout prefab)
+        public RanchHud(RanchGame game, Font font, Texture2D terrain, Texture2D eastMeadow, RanchHudLayout prefab)
         {
             this.game = game;
             this.font = font;
@@ -72,7 +75,11 @@ namespace BorderCollieRanch
             canvas = layout.GetComponent<Canvas>();
             raycaster = layout.GetComponent<GraphicRaycaster>();
             root = (RectTransform)layout.transform;
-            layout.MapImage.texture = terrain;
+            layout.MapImage.enabled = false;
+            layout.MapTerrain.sizeDelta = new Vector2(120, 120f * RanchMap.Height / RanchMap.Width);
+            float split = (float)RanchMap.OriginalWidth / RanchMap.Width;
+            MinimapSection(terrain, 0f, split);
+            MinimapSection(eastMeadow, split, 1f);
             layout.Inventory.onClick.AddListener(OpenInventory);
             layout.Store.onClick.AddListener(game.TryOpenMarket);
             layout.Herd.onClick.AddListener(game.ToggleHerding);
@@ -87,7 +94,9 @@ namespace BorderCollieRanch
             layout.Pasture.onClick.AddListener(game.SwitchGrazingGround);
 
             GameObject events = new("界面输入", typeof(EventSystem), typeof(InputSystemUIInputModule));
-            events.GetComponent<InputSystemUIInputModule>().AssignDefaultActions();
+            var inputModule = events.GetComponent<InputSystemUIInputModule>();
+            inputModule.inputOverride = events.AddComponent<RanchImeInput>();
+            inputModule.AssignDefaultActions();
 
             Location("羊圈", RanchMap.PenSign);
             Location("庄稼地", RanchMap.FieldSign);
@@ -95,6 +104,14 @@ namespace BorderCollieRanch
             Location("草原", RanchMap.PastureSign);
             Location("集市", RanchMap.MarketSign);
             Location("山坡", RanchMap.HillSign);
+            Location("房屋", RanchMap.HouseDoor + Vector2.up * 2.3f);
+            Location("东侧草原", new Vector2(47f, 17.6f));
+
+            RectTransform energy = HudCard("体力", TopLeft, TopLeft, new Vector2(12, -221), new Vector2(202, 75));
+            energy.SetParent(layout.Gameplay.transform, false);
+            playerEnergy = new RanchEnergyMeter(energy, font, new Vector2(13, -6), Accent);
+            dogEnergy = new RanchEnergyMeter(energy, font, new Vector2(13, -39), new Color32(147, 191, 119, 255));
+            landHud = new RanchLandHud(game, (RectTransform)layout.Gameplay.transform, font);
 
             Vector2 topMiddle = new(.5f, 1f);
             growthCard = HudCard("成长提示", topMiddle, topMiddle, new Vector2(0, -65), new Vector2(314, 60));
@@ -166,6 +183,20 @@ namespace BorderCollieRanch
             speechUntil = Time.unscaledTime + duration;
         }
 
+        internal void SetVisible(bool visible) => root.gameObject.SetActive(visible);
+
+        void MinimapSection(Texture2D texture, float start, float end)
+        {
+            RawImage section = RanchUi.Rect(layout.MapTerrain, texture.name, BottomLeft, Vector2.zero, Vector2.zero)
+                .gameObject.AddComponent<RawImage>();
+            section.rectTransform.anchorMin = new Vector2(start, 0f);
+            section.rectTransform.anchorMax = new Vector2(end, 1f);
+            section.rectTransform.offsetMin = section.rectTransform.offsetMax = Vector2.zero;
+            section.rectTransform.SetAsFirstSibling();
+            section.texture = texture;
+            section.raycastTarget = false;
+        }
+
         void RefreshSpeech(HerdSimulation sim, Camera camera)
         {
             Vector2 actor = speaker switch
@@ -182,7 +213,7 @@ namespace BorderCollieRanch
                 return;
             Set(speechName, speaker switch
             {
-                RanchSpeaker.Dog => RanchDog.For(sim.Session.ActiveDog).Name,
+                RanchSpeaker.Dog => sim.Session.DogName(sim.Session.ActiveDog),
                 RanchSpeaker.Merchant => "林姨",
                 _ => "牧羊人"
             });
@@ -227,7 +258,7 @@ namespace BorderCollieRanch
             for (int i = first + 1; i < sheep.Count; i++)
                 if (sheep[i].Adult)
                     animal = sheep[i];
-            Set(growthTitle, animal.Adult ? $"{animal.Name}长大啦！" : $"{animal.Name} 成长 {animal.Growth:0.#}/{growthDays} 天");
+            Set(growthTitle, animal.Adult ? $"{animal.Name}长大啦！" : $"{animal.Name} 长大进度 {animal.Growth:0.#}/{growthDays} 天");
             Set(growthDetail, count > 1 ? $"今天有 {count} 只小羊成长，背包可查看羊群。" :
                 animal.Adult ? "已成为成年羊，接下来会长出羊毛。" : "体型变大了，可在背包查看成长进度。");
             growthUntil = Time.unscaledTime + 6.3f;
@@ -237,6 +268,7 @@ namespace BorderCollieRanch
         public void Refresh(HerdSimulation sim, Camera camera, string nearby)
         {
             RanchSession run = sim.Session;
+            marketPanel?.RefreshGrazing(run);
             bool showHud = ActiveModal == Modal.None;
             if (showHud)
             {
@@ -264,6 +296,9 @@ namespace BorderCollieRanch
                 : $"第 {run.Day} / {RanchSession.FinalDay} 天";
             Set(layout.Day, $"{dayNumber}  ·  {phase}");
             Set(layout.Coins, run.Coins.ToString("N0"));
+            playerEnergy.Refresh("人物体力", run.Energy.Player);
+            dogEnergy.Refresh("牧犬体力", run.Energy.Dog(run.ActiveDog));
+            landHud.Refresh(game, run);
             Set(layout.Capacity, $"羊圈 {run.Flock.Count}/{run.Capacity}");
             Set(layout.Objective, (run.Phase switch
             {
@@ -271,16 +306,17 @@ namespace BorderCollieRanch
                 DayPhase.Morning when run.Crop == CropStage.Ready && run.CropReadyDay == run.Day => $"补种的{run.CropName}成熟了，今天可以收割。",
                 DayPhase.Morning when run.Crop == CropStage.Empty && (run.Seeds > 0 || run.CornSeeds > 0) => "手里还有种子，可以去庄稼地播种。",
                 DayPhase.Morning when run.HillUnlocked => "草原北侧已开放，可带羊到山坡轮牧。",
-                DayPhase.Morning => "按 E 打开羊圈门。\n绕到羊群后方，朝木桥赶",
+                DayPhase.Morning => "左键派牧犬守田。\n按 E 开门，绕到羊群后面",
                 DayPhase.Outbound when sim.AwaitingReturnDog => "牧犬正绕到羊群后方，羊群原地等待。",
                 DayPhase.Outbound when run.GrazedCount == run.Flock.Count => "羊群已吃饱，准备把它们赶回家。",
-                DayPhase.Outbound when run.GrazedCount > 0 || sim.Player.x >= RanchMap.EastBank => "到草原后召回牧犬，退开让羊吃草。",
+                DayPhase.Outbound when run.CanTradeWhileGrazing => "羊在吃草，可以去田里忙，或打开集市。",
+                DayPhase.Outbound when sim.Player.x >= RanchMap.EastBank => "到草原后召回牧犬，退开让羊吃草。",
                 DayPhase.Outbound => "绕到羊群后方，往木桥赶。\n点地面可派牧犬绕后",
                 DayPhase.Returning when run.HomeCount == run.Flock.Count => "羊已回齐，回羊圈门口关门。",
                 DayPhase.Returning when run.HomeCount > 0 && sim.Player.x < 13f => "还有羊没回家，绕到它们后方继续赶。",
                 DayPhase.Returning => "绕到羊群东侧，沿木桥把羊赶回羊圈。",
                 DayPhase.Evening when run.CanFinishSeason => "还可以逛集市，准备好后点击十日结算。",
-                DayPhase.Evening when run.HillUnlocked && !run.MarketOrderDelivered => "林姨在等两份羊毛，晚上可去集市交订单。",
+                DayPhase.Evening when run.HillUnlocked && !run.MarketOrderDelivered => "林姨的羊毛订单可在集市交付。",
                 DayPhase.Completed => "十日牧场已结算。",
                 _ => EveningObjective(run, sim.Config)
             }).TrimEnd('。'));
@@ -290,8 +326,8 @@ namespace BorderCollieRanch
             Set(layout.Corn, run.Corn.ToString());
             Set(layout.WheatSeeds, run.Seeds.ToString());
             Set(layout.CornSeeds, run.CornSeeds.ToString());
-            Set(layout.DogStatus, RanchDog.For(run.ActiveDog).Name + " · " + (sim.AwaitingReturnDog ? "赶往收牧位置" :
-                sim.DogChasingRaider ? "赶走偷吃的羊" : sim.DogMode switch
+            Set(layout.DogStatus, run.DogName(run.ActiveDog) + " · " + (sim.AwaitingReturnDog ? "赶往收牧位置" :
+                sim.DogChasingRaider ? "赶走往田里跑的羊" : sim.DogGuardingField ? "正在守田" : sim.DogMode switch
             {
                 DogMode.Run => "前往指定位置",
                 DogMode.Stay => "原地等候",
@@ -364,7 +400,7 @@ namespace BorderCollieRanch
         void RefreshRaidNotice(HerdSimulation sim, Camera camera, bool showHud)
         {
             bool active = showHud && sim.CropRaider != null &&
-                sim.RaidStage is CropRaidStage.Eating or CropRaidStage.Chasing or CropRaidStage.Retreating;
+                sim.RaidStage is CropRaidStage.Approaching or CropRaidStage.Eating or CropRaidStage.Chasing or CropRaidStage.Retreating;
             raidNotice.gameObject.SetActive(active);
             if (!active)
             {
@@ -375,9 +411,10 @@ namespace BorderCollieRanch
             string sheep = sim.CropRaider.Name;
             Set(raidText, sim.RaidStage switch
             {
+                CropRaidStage.Approaching => $"{sheep}跑向庄稼地 · 左键派狗守田",
                 CropRaidStage.Eating => $"{sheep}正在偷吃庄稼！",
-                CropRaidStage.Chasing => $"{sheep}偷吃庄稼 · 牧犬正在赶去",
-                _ => $"牧犬正在把{sheep}赶出庄稼地"
+                CropRaidStage.Chasing => $"牧犬正赶去拦{sheep}",
+                _ => $"牧犬正在把{sheep}赶回路上"
             });
             Vector3 screen = camera.WorldToScreenPoint(sim.CropRaider.Position + Vector2.up * 1.05f);
             Rect bounds = camera.pixelRect;
@@ -407,7 +444,7 @@ namespace BorderCollieRanch
             layout.MapField.color = run.Crop switch
             {
                 CropStage.Empty => new Color32(87, 54, 42, 96),
-                _ when sim.RaidStage is CropRaidStage.Eating or CropRaidStage.Chasing or CropRaidStage.Retreating => new Color32(214, 99, 66, 190),
+                _ when sim.RaidStage is CropRaidStage.Approaching or CropRaidStage.Eating or CropRaidStage.Chasing or CropRaidStage.Retreating => new Color32(214, 99, 66, 190),
                 CropStage.Ready => new Color32(224, 174, 74, 145),
                 _ => new Color32(120, 166, 76, 165)
             };
@@ -441,8 +478,9 @@ namespace BorderCollieRanch
             {
                 DayPhase.Outbound => $"已放牧 {run.GrazedCount} / {run.Flock.Count}",
                 DayPhase.Returning => $"已归圈 {run.HomeCount} / {run.Flock.Count}",
-                DayPhase.Evening when run.CanPreviewMarketOrder =>
+                DayPhase.Evening when run.CanPreviewMarketOrder && run.Day == RanchSession.OpeningDays =>
                     $"林姨明日收 {RanchSession.MarketOrderWool} 份羊毛 · {RanchSession.MarketOrderReward} 金币",
+                DayPhase.Evening when run.CanPreviewMarketOrder => $"第 {RanchSession.MarketOrderDay} 天可交羊毛订单",
                 _ => ""
             };
         }
@@ -541,12 +579,18 @@ namespace BorderCollieRanch
 
         internal void OpenFinalPreview(RanchPendingWork pending, RanchScore score)
         {
-            StartModal(Modal.FinalPreview, new Vector2(736, 456));
-            ModalTitle("十日结算预览", "可以返回牧场处理收成，确认后会结束本季并记录成绩。");
+            StartModal(Modal.FinalPreview, new Vector2(736, 505));
+            ModalTitle("十日结算预览", "每枚金币计 1 分，库存和牧场资产按市价计分。");
             RectTransform value = RanchUi.Paint(modalBody, "当前估值", RanchUi.Left, new Vector2(37, -126), new Vector2(662, 93), RanchUi.Ink);
-            RanchUi.Text(value, font, "当前估值", new Vector2(23, -16), new Vector2(248, 55), 23, RanchUi.Soft, true);
+            RanchUi.Text(value, font, "当前估值", new Vector2(23, -11), new Vector2(248, 41), 23, RanchUi.Soft, true);
+            RanchUi.Text(value, font, $"金币 {score.Coins:N0} 分 · 其余资产 {score.Total - score.Coins:N0} 分",
+                new Vector2(23, -52), new Vector2(330, 26), 16, RanchUi.Cream);
             RanchUi.Text(value, font, $"{score.Total:N0} 分", new Vector2(307, -8), new Vector2(322, 73), 38, RanchUi.Gold, true, TextAnchor.MiddleRight).verticalOverflow = VerticalWrapMode.Overflow;
-            DrawPending(pending, new Vector2(37, -243), 662);
+            TextAt(modalBody, "售出货物已计入金币。未剪的羊毛和未收的作物须先入库。",
+                TopLeft, TopLeft, new Vector2(38, -224), new Vector2(660, 25), 16, Bright);
+            TextAt(modalBody, game.Sim.Session.MarketOrderDelivered ? "林姨订单已交付，奖励已计入金币。" : "林姨订单未交付，不扣分。可以返回牧场交付。",
+                TopLeft, TopLeft, new Vector2(38, -251), new Vector2(660, 25), 16, Bright);
+            DrawPending(pending, new Vector2(37, -291), 662);
             ButtonAt(modalBody, "返回牧场", BottomLeft, BottomLeft, new Vector2(37, 32), new Vector2(182, 48), Close, false, out _);
             ButtonAt(modalBody, "确认结算", BottomRight, BottomRight, new Vector2(-37, 32), new Vector2(194, 48), game.ConfirmSeasonEnd, true, out _);
         }
@@ -589,8 +633,10 @@ namespace BorderCollieRanch
                 RanchUi.Text(row, font, stats[i].label, new Vector2(17, -8), new Vector2(173, 39), 19, RanchUi.Soft);
                 RanchUi.Text(row, font, $"{stats[i].value:N0} 分", new Vector2(190, -8), new Vector2(174, 39), 20, RanchUi.Gold, true, TextAnchor.MiddleRight);
             }
-            RanchUi.Text(modalBody, font, $"归圈 {run.CompletedRoundTrips} 次   ·   养大 {run.MaturedLambCount} 只小羊   ·   林姨订单{(run.MarketOrderDelivered ? "已交付" : "未交付")}",
+            RanchUi.Text(modalBody, font, $"归圈 {run.CompletedRoundTrips} 次   ·   养大 {run.MaturedLambCount} 只小羊   ·   林姨订单{(run.MarketOrderDelivered ? "已交付" : "未交付（不扣分）")}",
                 new Vector2(39, -408), new Vector2(774, 34), 17, RanchUi.Soft);
+            RanchUi.Text(modalBody, font, "每枚金币计 1 分。已售货物算入金币，库存和牧场资产按市价计分。",
+                new Vector2(39, -444), new Vector2(774, 29), 16, RanchUi.Soft);
             ButtonAt(modalBody, "再开一季", BottomLeft, BottomLeft, new Vector2(37, 35), new Vector2(148, 48), game.Restart, false, out _);
             ButtonAt(modalBody, "背包", BottomLeft, BottomLeft, new Vector2(200, 35), new Vector2(108, 48), OpenInventory, false, out _);
             ButtonAt(modalBody, "成绩排行", BottomLeft, BottomLeft, new Vector2(328, 35), new Vector2(164, 48), OpenRanking, false, out _);
@@ -618,22 +664,63 @@ namespace BorderCollieRanch
         public void OpenInventory()
         {
             panelParent = ActiveModal;
+            ShowInventory(RanchInventoryPanel.Tab.Flock);
+        }
+
+        void ShowInventory(RanchInventoryPanel.Tab tab)
+        {
             StartModal(Modal.Inventory, new Vector2(916, 572));
-            game.Notices.Update(game.Sim.Session);
-            RanchInventoryPanel.Build(modalBody, font, game.Sim.Session.Capture(), game.Sim.Config, BackFromPanel, game.Notices, rounded);
+            RanchSession run = game.Sim.Session;
+            game.Notices.Update(run);
+            RanchInventoryPanel.Build(modalBody, font, run.Capture(), game.Sim.Config, BackFromPanel, game.Notices, rounded, tab,
+                id => OpenAnimalName(run.PurchasedSheepName(id), name => run.TryRenameSheep(id, name), RanchInventoryPanel.Tab.Flock),
+                breed => OpenAnimalName(run.DogName(breed), name => run.TryRenameDog(breed, name), RanchInventoryPanel.Tab.Dogs));
+        }
+
+        public void CancelAnimalName() => ShowInventory(nameReturnTab);
+
+        void OpenAnimalName(string currentName, System.Func<string, bool> rename, RanchInventoryPanel.Tab tab)
+        {
+            nameReturnTab = tab;
+            StartModal(Modal.AnimalName, new Vector2(504, 305));
+            ModalTitle("动物改名", $"最多 {RanchSession.AnimalNameLimit} 字，可用中英文、数字和空格。");
+            RectTransform box = RanchUi.Paint(modalBody, "名字输入框", TopLeft, new Vector2(37, -123), new Vector2(430, 52), Ink, true);
+            var input = box.gameObject.AddComponent<InputField>();
+            input.targetGraphic = box.GetComponent<Image>();
+            input.textComponent = RanchUi.Text(box, font, "", new Vector2(13, 0), new Vector2(403, 52), 22, Bright);
+            input.textComponent.supportRichText = false;
+            input.characterLimit = RanchSession.AnimalNameLimit;
+            input.text = currentName;
+            Text feedback = RanchUi.Text(modalBody, font, "", new Vector2(38, -185), new Vector2(425, 30), 16, Accent);
+            ButtonAt(modalBody, "取消", BottomLeft, BottomLeft, new Vector2(37, 33), new Vector2(139, 45), CancelAnimalName, false, out _);
+            ButtonAt(modalBody, "确认改名", BottomRight, BottomRight, new Vector2(-37, 33), new Vector2(161, 45), Confirm, true, out _);
+            input.onSubmit.AddListener(_ => Confirm());
+            input.ActivateInputField();
+
+            void Confirm()
+            {
+                if (rename(input.text))
+                    ShowInventory(tab);
+                else
+                {
+                    feedback.text = "请输入有效的名字。";
+                    input.ActivateInputField();
+                }
+            }
         }
 
         public void OpenGuide()
         {
             panelParent = ActiveModal;
             StartModal(Modal.Guide, new Vector2(600, 480));
-            ModalTitle("玩法说明", "每天放牧，傍晚回圈，晚上逛集市。");
+            ModalTitle("玩法说明", "羊群开始吃草后，可以照料田地或逛集市。");
             string[] notes =
             {
                 "WASD 移动，E 互动，晚上靠近羊圈门按 G 开侧闩。",
                 "左键派牧犬，R 召回，H 赶羊和收牧，F 对话。",
-                "羊只在有草的地方进食，雨天有助于草地恢复。",
-                "羊圈食槽可用 3 株小麦喂小羊，加半天成长。",
+                "左键点田边可让牧犬守田，提前拦住跑偏的羊。",
+                $"第 {RanchSession.MarketOrderDay} 天起交 {RanchSession.MarketOrderWool} 份羊毛得 {RanchSession.MarketOrderReward} 金币，未交付不扣分。",
+                $"食槽补喂需要 {RanchSession.FeedWheatCost} 株小麦，小羊长大进度加半天。",
                 "B 打开背包，Esc 暂停，可以保存后回到开始界面。"
             };
             for (int i = 0; i < notes.Length; i++)

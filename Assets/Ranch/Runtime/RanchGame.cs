@@ -1,9 +1,10 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 
 namespace BorderCollieRanch
 {
-    public enum RanchWork { None, Harvest, Shear, Sow, Feed }
     public enum RanchSpeaker { Farmer, Merchant, Dog }
 
     public sealed class RanchGame : MonoBehaviour
@@ -11,6 +12,7 @@ namespace BorderCollieRanch
         [SerializeField] RanchConfig config;
         [SerializeField] Camera worldCamera;
         [SerializeField] Texture2D terrain;
+        [SerializeField] Texture2D eastMeadow;
         [SerializeField] Texture2D sprites;
         [SerializeField] Font chineseFont;
         [SerializeField] RanchHudLayout hudPrefab;
@@ -19,6 +21,9 @@ namespace BorderCollieRanch
         RanchHud hud;
         RanchWorldView world;
         RanchAudio audioCues;
+        RanchHouse house;
+        bool houseTransition;
+        const string HouseScene = "Assets/Ranch/Scenes/RanchHouse.unity";
         float tickDebt;
         int lastGrazed;
         Sheep nearbySheep;
@@ -48,8 +53,10 @@ namespace BorderCollieRanch
         public Sprite DogPortrait(DogBreed breed) => world.DogPortrait(breed);
         public Sprite CropPortrait(CropKind crop) => world.CropPortrait(crop);
 
-        enum Interaction { None, Open, Close, ServiceGate, SheepStillOut, Shear, FleeceGrowing, Harvest, Plant, Growing, NeedSeed, SeasonTooLate, Feed, Market, MarketClosed }
+        enum Interaction { None, House, Open, Close, ServiceGate, SheepStillOut, Shear, FleeceGrowing, Harvest, Plant, Growing, NeedSeed, SeasonTooLate, Feed, Market, MarketClosed }
         public HerdSimulation Sim { get; private set; }
+        internal bool LandMode { get; private set; }
+        internal LandTool SelectedLandTool { get; private set; }
 
         void Awake()
         {
@@ -58,9 +65,9 @@ namespace BorderCollieRanch
                 RanchSceneFlow.OpenMenu();
                 return;
             }
-            world = new RanchWorldView(worldCamera, terrain, sprites, spriteShader);
+            world = new RanchWorldView(worldCamera, terrain, eastMeadow, sprites, spriteShader);
             ScoreBook = new RanchScoreBook();
-            hud = new RanchHud(this, chineseFont, terrain, hudPrefab);
+            hud = new RanchHud(this, chineseFont, terrain, eastMeadow, hudPrefab);
             audioCues = new RanchAudio(gameObject);
             Resume(new HerdSimulation(config, save));
             if (Sim.Session.SeasonCompleted)
@@ -68,10 +75,12 @@ namespace BorderCollieRanch
                 ArchiveScore();
                 hud.OpenSeasonResult(Sim.Session);
             }
+            else if (save?.Indoors == true)
+                EnterHouse();
             else if (save != null && Sim.Session.HillUnlocked && !Sim.Session.StageIntroSeen)
                 OpenStageStory();
             else
-                hud.Notify(save == null ? "靠近羊圈门，按 E 打开。" : $"已读档，回到第 {Sim.Session.Day} 天。");
+                hud.Notify(save == null ? "左键点田边可派狗守田，按 E 开羊圈门。" : $"已读档，回到第 {Sim.Session.Day} 天。");
         }
 
         void OnDestroy()
@@ -83,7 +92,7 @@ namespace BorderCollieRanch
 
         void Update()
         {
-            if (hud == null || leaving)
+            if (hud == null || leaving || houseTransition || house != null)
                 return;
             Keyboard keyboard = Keyboard.current;
             if (hud.ActiveModal == RanchHud.Modal.Story)
@@ -103,10 +112,12 @@ namespace BorderCollieRanch
             {
                 switch (hud.ActiveModal)
                 {
+                    case RanchHud.Modal.None when LandMode: LandMode = false; break;
                     case RanchHud.Modal.None when Work == RanchWork.None: hud.OpenPause(); break;
                     case RanchHud.Modal.Inventory:
                     case RanchHud.Modal.Guide:
                     case RanchHud.Modal.Ranking: hud.BackFromPanel(); break;
+                    case RanchHud.Modal.AnimalName: hud.CancelAnimalName(); break;
                     case RanchHud.Modal.Market:
                     case RanchHud.Modal.Sow:
                     case RanchHud.Modal.Feed:
@@ -116,7 +127,13 @@ namespace BorderCollieRanch
                 }
             }
             if (hud.ActiveModal != RanchHud.Modal.None)
+            {
+                if (hud.ActiveModal is (RanchHud.Modal.Market or RanchHud.Modal.Sow) && Sim.Session.CanTradeWhileGrazing)
+                    TickRanch(Vector2.zero);
                 return;
+            }
+            if (keyboard != null && keyboard.mKey.wasPressedThisFrame)
+                ToggleLandMode();
             if (keyboard != null && Work == RanchWork.None && keyboard.bKey.wasPressedThisFrame)
             {
                 hud.OpenInventory();
@@ -144,22 +161,68 @@ namespace BorderCollieRanch
                         Interact();
                 }
             }
-            if (hud.ActiveModal != RanchHud.Modal.None)
+            if (hud.ActiveModal != RanchHud.Modal.None || houseTransition)
                 return;
 
             Mouse mouse = Mouse.current;
             if (mouse != null && mouse.leftButton.wasPressedThisFrame)
-            {
-                Vector2 screenPoint = mouse.position.ReadValue();
-                if (!hud.BlocksPointer(screenPoint) && worldCamera.pixelRect.Contains(screenPoint))
-                {
-                    if (Sim.SendDog(worldCamera.ScreenToWorldPoint(screenPoint)))
-                        audioCues.Command();
-                    else
-                        hud.Notify("牧犬需要一个能站住的位置。");
-                }
-            }
+                HandleWorldClick(mouse.position.ReadValue());
 
+            TickRanch(move);
+        }
+
+        void HandleWorldClick(Vector2 screenPoint)
+        {
+            if (hud.BlocksPointer(screenPoint) || !worldCamera.pixelRect.Contains(screenPoint))
+                return;
+            Vector2 target = worldCamera.ScreenToWorldPoint(screenPoint);
+            if (LandMode)
+                ApplyLandTool(RanchMap.LandCell(target));
+            else if (Sim.SendDog(target))
+            {
+                audioCues.Command();
+                if (RanchMap.NearField(Sim.DogTarget))
+                    hud.Notify("牧犬会在田边守候，提前拦住偷吃的羊。");
+            }
+            else
+                hud.Notify(Sim.Session.Energy.Dog(Sim.Session.ActiveDog) < RanchEnergy.SendDogCost
+                    ? "牧犬体力不足，回屋休息或喂它。" : "牧犬需要一个能站住的位置。");
+        }
+
+        internal void ToggleLandMode()
+        {
+            if (Work == RanchWork.None && !Sim.Session.SeasonCompleted)
+                LandMode = !LandMode;
+        }
+
+        internal void SelectLandTool(LandTool tool) => SelectedLandTool = tool;
+
+        string LandTargetBlock(Vector2Int cell)
+        {
+            if ((RanchMap.LandCenter(cell) - Sim.Player).sqrMagnitude > 3f * 3f)
+                return "走近目标格再操作。";
+            return Sim.Session.LandBlock(SelectedLandTool, cell);
+        }
+
+        void ApplyLandTool(Vector2Int cell)
+        {
+            if (Work != RanchWork.None)
+                return;
+            string blocked = LandTargetBlock(cell);
+            if (blocked != null)
+            {
+                hud.Notify(blocked);
+                return;
+            }
+            if (!Sim.Session.TryUseLandTool(SelectedLandTool, cell))
+                return;
+            if (SelectedLandTool == LandTool.Harvest)
+                hud.Notify($"收割完成，背包加入 {RanchLand.CropYield} 株庄稼。");
+            audioCues.Work(SelectedLandTool == LandTool.Harvest ? RanchWork.Harvest : RanchWork.Sow);
+        }
+
+        void TickRanch(Vector2 move)
+        {
             RanchSession run = Sim.Session;
             bool waitingForDog = Sim.AwaitingReturnDog;
             CropRaidStage previousRaid = Sim.RaidStage;
@@ -187,7 +250,7 @@ namespace BorderCollieRanch
 
             if (Sim.RaidStage != previousRaid)
             {
-                if (Sim.RaidStage == CropRaidStage.Eating)
+                if (Sim.RaidStage == CropRaidStage.Approaching)
                     audioCues.CropRaidAlert();
                 else if (Sim.RaidStage == CropRaidStage.Retreating)
                     audioCues.SheepCall(Sim.CropRaider, Sim.Player, startled: true);
@@ -200,7 +263,8 @@ namespace BorderCollieRanch
             {
                 if (Sim.DogMode == DogMode.Herd && !Sim.AwaitingReturnDog)
                     Sim.RecallDog();
-                hud.Notify("羊群都吃饱了。按 H 可以让牧犬收牧。", true);
+                if (hud.ActiveModal == RanchHud.Modal.None)
+                    hud.Notify("羊群都吃饱了。按 H 可以让牧犬收牧。", true);
             }
             if (run.GrewToday.Count > growthBefore || grazed > lastGrazed && grazed == run.Flock.Count)
                 audioCues.Reward();
@@ -213,7 +277,21 @@ namespace BorderCollieRanch
         {
             if (world == null)
                 return;
+            if (houseTransition || house != null)
+            {
+                audioCues.SetWeather(Sim.Session.Weather, false);
+                return;
+            }
             world.Render(Sim, Time.time, Time.deltaTime, Work, WorkProgress, workSheep, StoryProgress);
+            Vector2? mouse = Mouse.current?.position.ReadValue();
+            if (LandMode && mouse.HasValue && hud.ActiveModal == RanchHud.Modal.None &&
+                worldCamera.pixelRect.Contains(mouse.Value) && !hud.BlocksPointer(mouse.Value))
+            {
+                Vector2Int cell = RanchMap.LandCell(worldCamera.ScreenToWorldPoint(mouse.Value));
+                world.ShowLandPreview(cell, Work == RanchWork.None && LandTargetBlock(cell) == null);
+            }
+            else
+                world.ShowLandPreview(null, false);
             audioCues.SetWeather(Sim.Session.Weather, !leaving);
             hud.Refresh(Sim, worldCamera, Work == RanchWork.None ? Prompt(FindInteraction()) : null);
         }
@@ -223,6 +301,8 @@ namespace BorderCollieRanch
             RanchSession run = Sim.Session;
             Vector2 position = Sim.Player;
             nearbySheep = null;
+            if (RanchMap.NearHouse(position))
+                return Interaction.House;
             if (RanchMap.NearGate(position))
             {
                 if (run.Phase == DayPhase.Morning)
@@ -275,12 +355,13 @@ namespace BorderCollieRanch
                 };
 
             if (Vector2.Distance(position, RanchMap.Market) < 1.9f)
-                return run.Phase == DayPhase.Evening ? Interaction.Market : Interaction.MarketClosed;
+                return run.MarketOpen ? Interaction.Market : Interaction.MarketClosed;
             return Interaction.None;
         }
 
         string Prompt(Interaction interaction) => interaction switch
         {
+            Interaction.House => "进入房屋 · 休息和用餐",
             Interaction.Open => "打开羊圈",
             Interaction.Close => "关闭羊圈",
             Interaction.ServiceGate => Sim.Session.ServiceGateOpen ? "关侧闩 · G / E" : "开侧闩 · G / E",
@@ -303,6 +384,9 @@ namespace BorderCollieRanch
             RanchSession run = Sim.Session;
             switch (FindInteraction())
             {
+                case Interaction.House:
+                    EnterHouse();
+                    break;
                 case Interaction.Open:
                     run.OpenGate();
                     audioCues.Wood();
@@ -351,7 +435,7 @@ namespace BorderCollieRanch
                     TryOpenMarket();
                     break;
                 case Interaction.MarketClosed:
-                    SpeakMerchant(MerchantLine.Closed);
+                    hud.Notify("羊开始吃草后，或收牧关门后，可以和林姨交易。");
                     break;
             }
         }
@@ -362,8 +446,70 @@ namespace BorderCollieRanch
                 return;
             hud.Close();
             sowing = crop;
-            BeginWork(RanchWork.Sow);
-            SpeakFarmer(FarmerLine.Sow);
+            if (BeginWork(RanchWork.Sow))
+                SpeakFarmer(FarmerLine.Sow);
+        }
+
+        void EnterHouse()
+        {
+            if (houseTransition || house != null || Work != RanchWork.None || leaving)
+                return;
+            houseTransition = true;
+            LandMode = false;
+            StartCoroutine(LoadHouse());
+        }
+
+        IEnumerator LoadHouse()
+        {
+            int index = SceneUtility.GetBuildIndexByScenePath(HouseScene);
+            if (index >= 0)
+            {
+                yield return SceneManager.LoadSceneAsync(index, LoadSceneMode.Additive);
+                Scene scene = SceneManager.GetSceneByBuildIndex(index);
+                foreach (GameObject sceneRoot in scene.GetRootGameObjects())
+                    if (sceneRoot.TryGetComponent(out house))
+                        break;
+
+                if (house != null)
+                {
+                    StopDialogue();
+                    SceneManager.SetActiveScene(scene);
+                    worldCamera.enabled = false;
+                    world.SetVisible(false);
+                    hud.SetVisible(false);
+                    house.Initialize(this, chineseFont, world);
+                    audioCues.Wood();
+                }
+                else if (scene.isLoaded)
+                    yield return SceneManager.UnloadSceneAsync(scene);
+            }
+            if (house == null)
+                hud.Notify("房屋暂时无法进入。");
+            houseTransition = false;
+        }
+
+        internal void LeaveHouse()
+        {
+            if (houseTransition || house == null || leaving)
+                return;
+            houseTransition = true;
+            StartCoroutine(UnloadHouse());
+        }
+
+        IEnumerator UnloadHouse()
+        {
+            Scene scene = house.gameObject.scene;
+            SceneManager.SetActiveScene(gameObject.scene);
+            yield return SceneManager.UnloadSceneAsync(scene);
+            house = null;
+            Sim.ReturnFromHouse();
+            world.ResetCamera(Sim.Player);
+            tickDebt = 0f;
+            world.SetVisible(true);
+            worldCamera.enabled = true;
+            hud.SetVisible(true);
+            audioCues.Wood();
+            houseTransition = false;
         }
 
         void Talk()
@@ -384,9 +530,14 @@ namespace BorderCollieRanch
         {
             if (hud.ActiveModal != RanchHud.Modal.None || Work != RanchWork.None)
                 return;
-            if (Sim.Session.Phase != DayPhase.Evening)
+            if (Sim.AwaitingReturnDog)
             {
-                hud.Notify("收牧关门后，集市才开放交易。");
+                hud.Notify("牧犬正在准备收牧。羊群归圈后可以继续交易。");
+                return;
+            }
+            if (!Sim.Session.MarketOpen)
+            {
+                hud.Notify("羊开始吃草后，或收牧关门后，集市开放。");
                 return;
             }
             Notices.Update(Sim.Session);
@@ -436,8 +587,13 @@ namespace BorderCollieRanch
             BeginWork(RanchWork.Feed, sheep);
         }
 
-        void BeginWork(RanchWork work, Sheep sheep = null)
+        bool BeginWork(RanchWork work, Sheep sheep = null)
         {
+            if (!Sim.Session.Energy.CanWork(work))
+            {
+                hud.Notify("体力不足，回屋休息或吃饭。");
+                return false;
+            }
             Work = work;
             if (sheep != null)
                 sheep.Eating = work == RanchWork.Feed;
@@ -445,6 +601,7 @@ namespace BorderCollieRanch
             workTime = 0f;
             tickDebt = 0f;
             audioCues.Work(work);
+            return true;
         }
 
         void CompleteWork()
@@ -502,15 +659,19 @@ namespace BorderCollieRanch
                     hud.Notify(Sim.AwaitingReturnDog ? "牧犬正绕到羊群后方，羊群将在原地等候。" : "羊已回齐，回羊圈门口关门。");
                 }
                 else
-                    hud.Notify("牧犬暂时找不到收牧位置，你也可以手动收牧。");
+                    hud.Notify(Sim.Session.Energy.Dog(Sim.Session.ActiveDog) < RanchEnergy.ReturnCost
+                        ? "牧犬体力不足。可以手动收牧，或回屋恢复。" : "牧犬暂时找不到收牧位置，你也可以手动收牧。");
                 return;
             }
             if (!Sim.ToggleHerding())
+            {
+                hud.Notify("牧犬体力不足，回屋休息或喂它。");
                 return;
+            }
             audioCues.Whistle();
             if (Sim.DogMode == DogMode.Herd)
                 hud.SayWorld(RanchSpeaker.Dog, "汪！我去把它们拢起来。");
-            string dog = RanchDog.For(Sim.Session.ActiveDog).Name;
+            string dog = Sim.Session.DogName(Sim.Session.ActiveDog);
             hud.Notify(Sim.DogMode == DogMode.Herd
                 ? $"{dog}开始协助赶羊。按 H 可以停止。" : $"{dog}回到你身边。");
         }
@@ -537,7 +698,7 @@ namespace BorderCollieRanch
 
             if (run.CanFinishSeason)
             {
-                var pending = new RanchPendingWork(run, config);
+                var pending = new RanchPendingWork(run, config, includeSales: false);
                 hud.OpenFinalPreview(pending, RanchScore.Calculate(run, config));
                 PlayStageReminder(pending);
                 return;
@@ -632,7 +793,7 @@ namespace BorderCollieRanch
             audioCues.Reward();
         }
 
-        public void MakeTrade(Trade trade, Sheep sheep = null)
+        public void MakeTrade(Trade trade, Sheep sheep = null, bool confirmedWoolSale = false)
         {
             RanchSession run = Sim.Session;
             string reason = run.TradeBlock(trade, sheep);
@@ -645,7 +806,7 @@ namespace BorderCollieRanch
             int cropPrice = run.CropSalePrice;
             int corn = run.Corn;
             int cornPrice = run.CornSalePrice;
-            if (!run.TryTrade(trade, sheep))
+            if (!run.TryTrade(trade, sheep, confirmedWoolSale))
                 return;
             (MerchantLine line, string receipt) = trade switch
             {
@@ -655,6 +816,9 @@ namespace BorderCollieRanch
                 Trade.SellAdult => (MerchantLine.SellSheep, $"{sheep.Name}  ·  +{config.adultPrice} 金币"),
                 Trade.BuySeed => (MerchantLine.BuyWheatSeed, $"小麦种子 1 份  ·  −{config.seedPrice} 金币"),
                 Trade.BuyCornSeed => (MerchantLine.BuyCornSeed, $"玉米种子 1 份  ·  −{config.cornSeedPrice} 金币"),
+                Trade.BuyMeal => (MerchantLine.Welcome, $"餐食 1 份  ·  −{RanchEnergy.MealPrice} 金币"),
+                Trade.BuyDogFood => (MerchantLine.Welcome, $"狗粮 1 份  ·  −{RanchEnergy.DogFoodPrice} 金币"),
+                Trade.BuySapling => (MerchantLine.Welcome, $"树苗 1 株  ·  −{RanchLand.TreePrice} 金币"),
                 Trade.KeepSeed => (MerchantLine.KeepSeed, $"小麦剩余 {run.Produce} 株  ·  种子 +1"),
                 Trade.BuyLamb => (MerchantLine.BuyLamb, $"小羊 1 只  ·  −{config.lambPrice} 金币"),
                 _ => (MerchantLine.ExpandPen, $"羊圈可住 {run.Capacity} 只  ·  −{config.expansionPrice} 金币")
@@ -677,31 +841,38 @@ namespace BorderCollieRanch
                 return;
             Sim.RecallDog();
             RanchDog dog = RanchDog.For(breed);
+            string dogName = run.DogName(breed);
             SpeakMerchant(owned ? MerchantLine.SwitchDog : MerchantLine.RecruitDog,
-                owned ? $"{dog.Name}出勤" : $"{dog.Name}出勤  ·  −{dog.Price} 金币");
+                owned ? $"{dogName}出勤" : $"{dogName}出勤  ·  −{dog.Price} 金币");
             audioCues.Reward();
         }
 
         public void DeliverMarketOrder()
         {
-            if (Sim.Session.TryDeliverMarketOrder())
+            RanchSession run = Sim.Session;
+            string blocked = run.MarketOrderBlock();
+            if (blocked != null)
             {
-                SpeakMerchant(MerchantLine.OrderDone, $"交付订单  ·  +{RanchSession.MarketOrderReward} 金币");
-                audioCues.Reward();
+                hud.Speak(blocked);
+                return;
             }
-            else
-                SpeakMerchant(MerchantLine.OrderWaiting, $"订单需要 {RanchSession.MarketOrderWool} 份羊毛");
+            if (!run.TryDeliverMarketOrder())
+                return;
+            SpeakMerchant(MerchantLine.OrderDone, $"交付订单  ·  +{RanchSession.MarketOrderReward} 金币");
+            audioCues.Reward();
         }
 
         public void Restart()
         {
             Resume(new HerdSimulation(config));
-            hud.Notify("靠近羊圈门，按 E 打开。");
+            hud.Notify("左键点田边可派狗守田，按 E 开羊圈门。");
         }
 
         void Resume(HerdSimulation simulation)
         {
             Sim = simulation;
+            LandMode = false;
+            SelectedLandTool = LandTool.Till;
             RankRecorded = false;
             Work = RanchWork.None;
             workSheep = null;
@@ -713,14 +884,18 @@ namespace BorderCollieRanch
 
         public void SaveAndExit()
         {
-            if (Work != RanchWork.None || leaving)
+            if (Work != RanchWork.None || leaving || houseTransition)
                 return;
             if (Sim.Session.SeasonCompleted && !RankRecorded)
                 ArchiveScore();
             RanchSave save = Sim.Capture();
+            save.Indoors = house != null;
             if (!save.TryWrite())
             {
-                hud.Notify("保存失败，牧场仍在运行。");
+                if (house != null)
+                    house.ShowMessage("保存失败，请重试。");
+                else
+                    hud.Notify("保存失败，牧场仍在运行。");
                 return;
             }
             leaving = true;

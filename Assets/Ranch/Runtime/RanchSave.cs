@@ -26,6 +26,9 @@ namespace BorderCollieRanch
         public int Corn, CornSeeds, OwnedDogs;
         public CropKind CropKind;
         public DogBreed ActiveDog;
+        public string[] DogNames;
+        public RanchEnergySave Energy;
+        public RanchLandSave Land;
         public int NextId, MaturedLambCount, LambsBoughtTonight, LambsArrivedToday;
         public DayPhase Phase;
         public CropStage Crop;
@@ -41,7 +44,8 @@ namespace BorderCollieRanch
             if (Day < 1 || !Enum.IsDefined(typeof(DayPhase), Phase) || !Enum.IsDefined(typeof(CropStage), Crop) ||
                 !Enum.IsDefined(typeof(CropKind), CropKind) || !RanchDog.IsValid(ActiveDog) ||
                 Coins < 0 || Wool < 0 || Produce < 0 || Seeds < 0 || Corn < 0 || CornSeeds < 0 || Flock == null || Flock.Length == 0 ||
-                CropPlants?.Length != RanchMap.CropPlantCount || PastureGrass?.Length != RanchMap.GrassPatchCount)
+                CropPlants?.Length != RanchMap.CropPlantCount ||
+                PastureGrass?.Length is not (RanchMap.OriginalGrassPatchCount or RanchMap.GrassPatchCount))
                 return false;
 
             var ids = new System.Collections.Generic.HashSet<int>();
@@ -57,9 +61,10 @@ namespace BorderCollieRanch
     [Serializable]
     public sealed class RanchSave
     {
-        const int CurrentVersion = 3;
+        const int CurrentVersion = 5;
         public int Version;
         public RanchSessionSave Session;
+        public bool Indoors;
         public Vector2 Player, Dog, DogTarget;
         public float Time, PlayerFacing, DogFacing;
         public DogMode DogMode;
@@ -86,6 +91,13 @@ namespace BorderCollieRanch
                 {
                     if (save.Version == 1 && save.Session.Crop == CropStage.Growing)
                         save.Session.CropReadyDay++;
+                    if (save.Version < 4)
+                    {
+                        save.Session.Energy = null;
+                        save.Indoors = false;
+                    }
+                    if (save.Version < 5)
+                        save.Session.Land = null;
                     if (string.IsNullOrWhiteSpace(save.Session.SeasonId))
                     {
                         using var hash = SHA256.Create();

@@ -9,7 +9,7 @@ namespace BorderCollieRanch
         const int SpriteSize = 32;
         static readonly Vector2 ActorPivot = new(.5f, 6f / SpriteSize);
         readonly Transform root;
-        readonly SpriteRenderer ground;
+        readonly SpriteRenderer ground, meadow, landPreview;
         readonly SpriteRenderer player;
         readonly SpriteRenderer dog;
         readonly SpriteRenderer merchant;
@@ -39,6 +39,9 @@ namespace BorderCollieRanch
         readonly Sprite woolPuff;
         readonly Sprite fenceRope;
         readonly Sprite corn;
+        readonly Sprite soilTile, plantedTree;
+        readonly Dictionary<Vector2Int, (SpriteRenderer Soil, SpriteRenderer Plant)> landSprites = new();
+        readonly List<Vector2Int> removedTiles = new();
         readonly Camera camera;
         public Sprite MerchantPortrait { get; }
         Vector2 cameraCenter;
@@ -52,7 +55,7 @@ namespace BorderCollieRanch
         static Color32 Wood => new(151, 106, 69, 255);
         static Color32 WoodLight => new(207, 155, 102, 255);
 
-        public RanchWorldView(Camera camera, Texture2D terrain, Texture2D sprites, Shader spriteShader)
+        public RanchWorldView(Camera camera, Texture2D terrain, Texture2D eastMeadow, Texture2D sprites, Shader spriteShader)
         {
             this.camera = camera;
             root = new GameObject("牧场地景").transform;
@@ -63,7 +66,13 @@ namespace BorderCollieRanch
             fenceRope = CreateFenceRope();
 
             ground = Add("牧场地图", SpriteFrom(terrain, new Rect(0, 0, terrain.width, terrain.height), Vector2.one * .5f), -900);
-            ground.transform.position = new Vector3(RanchMap.Width * .5f, RanchMap.Height * .5f, 0);
+            ground.transform.position = new Vector3(RanchMap.OriginalWidth * .5f, RanchMap.Height * .5f, 0);
+            meadow = Add("东侧草原", SpriteFrom(eastMeadow, new Rect(0, 0, eastMeadow.width, eastMeadow.height), Vector2.one * .5f), -900);
+            meadow.transform.position = new Vector3((RanchMap.OriginalWidth + RanchMap.Width) * .5f, RanchMap.Height * .5f, 0);
+            soilTile = LandTileSprite(false);
+            plantedTree = LandTreeSprite();
+            landPreview = Add("地块预览", LandTileSprite(true), 25900);
+            landPreview.enabled = false;
 
             for (int row = 0; row < atlas.GetLength(0); row++)
             for (int column = 0; column < atlas.GetLength(1); column++)
@@ -132,13 +141,102 @@ namespace BorderCollieRanch
         }
 
         public Sprite DogPortrait(DogBreed breed) => dogs[(int)breed, 0];
+        internal Sprite HousePlayerSprite(int frame) => atlas[0, frame];
+        internal Sprite HouseDogSprite(DogBreed breed, int frame) => dogs[(int)breed, frame];
         public Sprite CropPortrait(CropKind crop) => crop == CropKind.Corn ? corn : atlas[4, 1];
+
+        internal void SetVisible(bool visible) => root.gameObject.SetActive(visible);
 
         public void Dispose()
         {
             for (int i = generated.Count - 1; i >= 0; i--)
                 Object.Destroy(generated[i]);
             generated.Clear();
+        }
+
+        Sprite LandTileSprite(bool outline)
+        {
+            Texture2D texture = PixelTexture(16, 16);
+            for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                bool edge = x == 0 || y == 0 || x == 15 || y == 15;
+                Color color = outline ? (edge ? Color.white : new Color(1f, 1f, 1f, .15f)) : edge
+                    ? new Color32(133, 94, 59, 255)
+                    : y % 4 == 0 ? new Color32(112, 74, 48, 255) : new Color32(154, 107, 68, 255);
+                texture.SetPixel(x, y, color);
+            }
+            texture.Apply();
+            return SpriteFrom(texture, new Rect(0, 0, 16, 16), Vector2.one * .5f);
+        }
+
+        Sprite LandTreeSprite()
+        {
+            Texture2D texture = PixelTexture(29, 32);
+            var pixels = new Color32[29 * 32];
+            for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 29; x++)
+            {
+                Color32 color = default;
+                if (new Vector2((x - 14f) / 10f, (y - 3f) / 2.5f).sqrMagnitude <= 1f)
+                    color = new Color32(43, 66, 38, 106);
+                if (x is >= 12 and <= 16 && y is >= 3 and <= 18)
+                    color = x < 14 ? new Color32(149, 103, 61, 255) : new Color32(98, 71, 47, 255);
+                if (new Vector2((x - 14f) / 13f, (y - 19f) / 11.8f).sqrMagnitude <= 1f)
+                    color = new Color32(54, 98, 57, 255);
+                if (new Vector2((x - 13f) / 11.5f, (y - 21f) / 9.7f).sqrMagnitude <= 1f)
+                    color = new Color32(82, 131, 64, 255);
+                if (new Vector2((x - 10f) / 6.8f, (y - 25f) / 4.8f).sqrMagnitude <= 1f)
+                    color = new Color32(120, 158, 71, 255);
+                pixels[y * 29 + x] = color;
+            }
+            texture.SetPixels32(pixels);
+            texture.Apply();
+            return SpriteFrom(texture, new Rect(0, 0, 29, 32), new Vector2(.5f, .13f));
+        }
+
+        internal void ShowLandPreview(Vector2Int? cell, bool allowed)
+        {
+            landPreview.enabled = cell.HasValue;
+            if (!cell.HasValue)
+                return;
+            landPreview.transform.position = RanchMap.LandCenter(cell.Value);
+            landPreview.color = allowed ? new Color32(195, 240, 130, 255) : new Color32(243, 128, 102, 255);
+        }
+
+        void RenderLand(RanchSession run, Color tint)
+        {
+            removedTiles.Clear();
+            foreach (var entry in landSprites)
+                if (!run.Land.Occupied(entry.Key))
+                    removedTiles.Add(entry.Key);
+            foreach (Vector2Int cell in removedTiles)
+            {
+                var pair = landSprites[cell];
+                Object.Destroy(pair.Soil.gameObject);
+                Object.Destroy(pair.Plant.gameObject);
+                landSprites.Remove(cell);
+            }
+
+            foreach (RanchLandTile tile in run.Land.Tiles.Values)
+            {
+                Vector2 center = RanchMap.LandCenter(tile.Cell);
+                if (!landSprites.TryGetValue(tile.Cell, out var pair))
+                {
+                    pair = (Add("开垦地块", soilTile, -700), Add("草原作物", atlas[4, 0], 0));
+                    pair.Soil.transform.position = center;
+                    landSprites.Add(tile.Cell, pair);
+                }
+                pair.Soil.enabled = tile.Plant != LandPlant.Tree;
+                pair.Soil.color = tint;
+                pair.Plant.enabled = tile.Plant != LandPlant.None;
+                if (!pair.Plant.enabled)
+                    continue;
+                bool grown = run.Day >= tile.ReadyDay;
+                Sprite sprite = tile.Plant == LandPlant.Tree ? plantedTree : tile.Plant == LandPlant.Corn ? corn : atlas[4, grown ? 1 : 0];
+                float scale = tile.Plant == LandPlant.Tree ? (grown ? 1.27f : .52f) : (grown ? 1.04f : .65f);
+                Pose(pair.Plant, sprite, center - Vector2.up * .25f, 1f, tint, 6, scale);
+            }
         }
 
         void BuildDogPoses(Texture2D source)
@@ -622,7 +720,7 @@ namespace BorderCollieRanch
         }
 
         static Vector2 CameraTarget(Vector2 target) =>
-            new(Mathf.Clamp(target.x + 1.2f, 13f, 23f), Mathf.Clamp(target.y + .9f, 8.5f, 15.5f));
+            new(Mathf.Clamp(target.x + 1.2f, 13f, RanchMap.Width - 13f), Mathf.Clamp(target.y + .9f, 8.5f, 15.5f));
 
         void SetCamera()
         {
@@ -658,6 +756,7 @@ namespace BorderCollieRanch
             tint *= run.Weather == RanchWeather.Rain ? new Color(.86f, .94f, 1f) :
                 run.Weather == RanchWeather.Wind ? new Color(.96f, .99f, .91f) : Color.white;
             ground.color = tint;
+            meadow.color = tint;
             foreach (var (renderer, color) in fencePieces)
                 renderer.color = tint * (Color)color;
             foreach (var (renderer, color) in landmarks)
@@ -680,15 +779,18 @@ namespace BorderCollieRanch
 
             for (int i = 0; i < grass.Length; i++)
             {
+                bool covered = run.GrassCovered(i);
+                grass[i].enabled = !covered;
                 float remaining = run.GrassRemaining(i);
                 float wear = run.GrassWear(i);
                 Color fullGrass = RanchMap.OnHill(i) ? new Color(.56f, .72f, .45f, .92f) : new Color(.49f, .69f, .35f, .92f);
                 grass[i].color = tint * Color.Lerp(new Color(.62f, .55f, .35f, .65f),
                     fullGrass, remaining);
                 grass[i].transform.localScale = Vector3.one * Mathf.Lerp(.75f, 1.6f, remaining);
-                grazedGround[i].enabled = wear > .045f;
+                grazedGround[i].enabled = !covered && wear > .045f;
                 grazedGround[i].color = tint * new Color(.64f, .48f, .23f, wear * .62f);
             }
+            RenderLand(run, tint);
             DrawWeather(run.Weather, time);
             DrawWork(sim.Player, work, workProgress, workSheep);
 

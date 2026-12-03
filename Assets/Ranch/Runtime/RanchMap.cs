@@ -4,7 +4,8 @@ namespace BorderCollieRanch
 {
     public static class RanchMap
     {
-        public const int Width = 36;
+        public const int OriginalWidth = 36;
+        public const int Width = 56;
         public const int Height = 24;
         public const int Ppu = 16;
         public const int ViewWidthPixels = 416;
@@ -12,8 +13,10 @@ namespace BorderCollieRanch
         public const int CropColumns = 6;
         public const int CropPlantCount = CropColumns * 4;
         const int GrassColumns = 11;
+        const int EastGrassColumns = 17;
         const int GrassRows = 10;
-        public const int GrassPatchCount = GrassColumns * GrassRows;
+        public const int OriginalGrassPatchCount = GrassColumns * GrassRows;
+        public const int GrassPatchCount = OriginalGrassPatchCount + EastGrassColumns * GrassRows;
         public const float Lane = 12.25f;
         public const float WestBank = 17f;
         public const float EastBank = 21f;
@@ -24,10 +27,14 @@ namespace BorderCollieRanch
         public static readonly Vector2 Gate = new(PenEast, Lane);
         public static readonly Vector2 Trough = new(4.07f, 15.13f);
         public static readonly Vector2 Market = new(8.1f, 6.75f);
+        public static readonly Vector2 HouseDoor = new(5.65f, 17.25f);
+        static readonly Rect HouseWall = Rect.MinMaxRect(3.56f, 17.28f, 7.75f, 19.02f);
         public static readonly Vector2 PlayerStart = new(10.65f, 11.3f);
         public static readonly Vector2 DogStart = new(10.5f, 10.15f);
         public static readonly Rect Field = Rect.MinMaxRect(11.2f, 14.35f, 15.8f, 17.8f);
-        public static readonly Rect Pasture = Rect.MinMaxRect(22.2f, 5.4f, 35.25f, 21.55f);
+        static readonly Rect FieldEdge = Rect.MinMaxRect(Field.xMin - .9f, Field.yMin - .9f, Field.xMax + .9f, Field.yMax + .9f);
+        const float MeadowStart = 35.25f;
+        public static readonly Rect Pasture = Rect.MinMaxRect(22.2f, 5.4f, Width - .75f, 21.55f);
         public static readonly Vector2 HillLookout = new(30f, 19.5f);
         public static readonly Vector2 PenSign = new(5.95f, 15.46f);
         public static readonly Vector2 FieldSign = new(13.5f, 18.16f);
@@ -35,7 +42,8 @@ namespace BorderCollieRanch
         public static readonly Vector2 PastureSign = new(27.2f, 16.25f);
         public static readonly Vector2 MarketSign = new(8.1f, 9.05f);
         public static readonly Vector2 HillSign = new(29.7f, 19.3f);
-        public static bool OnHill(int patch) => patch / GrassColumns >= 8;
+        public static bool OnHill(int patch) => (patch < OriginalGrassPatchCount ? patch / GrassColumns :
+            (patch - OriginalGrassPatchCount) / EastGrassColumns) >= 8;
 
         public static bool OnHill(Vector2 position)
         {
@@ -46,22 +54,42 @@ namespace BorderCollieRanch
         public static bool NearGate(Vector2 position) =>
             Mathf.Abs(position.x - PenEast) < 1.8f && Mathf.Abs(position.y - Lane) < 1.45f;
 
+        public static bool NearField(Vector2 position) => FieldEdge.Contains(position);
+        public static bool NearHouse(Vector2 position) => position.y >= PenNorth + .24f && position.y <= HouseDoor.y + .28f &&
+            (position - HouseDoor).sqrMagnitude <= 1.1f * 1.1f;
+
         public static float PenWest(bool expanded) => expanded ? 1f : 2.4f;
 
         public static Vector2 CropPlantPosition(int index) =>
             new(11.62f + (index % CropColumns) * .72f, 14.69f + (index / CropColumns) * .83f);
 
-        public static Vector2 GrassPatchPosition(int index) => new(
-            Pasture.xMin + (index % GrassColumns + .5f) * Pasture.width / GrassColumns,
-            Pasture.yMin + (index / GrassColumns + .5f) * Pasture.height / GrassRows);
+        public static Vector2Int LandCell(Vector2 position) => Vector2Int.FloorToInt(position);
+        public static Vector2 LandCenter(Vector2Int cell) => (Vector2)cell + new Vector2(.5f, .5f);
+        public static bool BuildableLand(Vector2Int cell) => cell.x >= 28 && cell.x < Width - 1 &&
+            cell.y >= 6 && cell.y <= 20;
+
+        public static Vector2 GrassPatchPosition(int index)
+        {
+            bool east = index >= OriginalGrassPatchCount;
+            int columns = east ? EastGrassColumns : GrassColumns;
+            int relative = east ? index - OriginalGrassPatchCount : index;
+            float min = east ? MeadowStart : Pasture.xMin;
+            float max = east ? Pasture.xMax : MeadowStart;
+            return new Vector2(min + (relative % columns + .5f) * (max - min) / columns,
+                Pasture.yMin + (relative / columns + .5f) * Pasture.height / GrassRows);
+        }
 
         public static int GrassPatchAt(Vector2 position)
         {
             if (!Pasture.Contains(position))
                 return -1;
-            int column = Mathf.Min(GrassColumns - 1, (int)((position.x - Pasture.xMin) / Pasture.width * GrassColumns));
+            bool east = position.x >= MeadowStart;
+            int columns = east ? EastGrassColumns : GrassColumns;
+            float min = east ? MeadowStart : Pasture.xMin;
+            float max = east ? Pasture.xMax : MeadowStart;
+            int column = Mathf.Min(columns - 1, (int)((position.x - min) / (max - min) * columns));
             int row = Mathf.Min(GrassRows - 1, (int)((position.y - Pasture.yMin) / Pasture.height * GrassRows));
-            return row * GrassColumns + column;
+            return (east ? OriginalGrassPatchCount : 0) + row * columns + column;
         }
 
         public static bool InPen(Vector2 point, bool expanded) =>
@@ -76,6 +104,10 @@ namespace BorderCollieRanch
 
             if (pos.x > WestBank - radius && pos.x < EastBank + radius &&
                 Mathf.Abs(pos.y - Lane) > BridgeHalf - radius)
+                return false;
+
+            if (pos.x > HouseWall.xMin - radius && pos.x < HouseWall.xMax + radius &&
+                pos.y > HouseWall.yMin - radius && pos.y < HouseWall.yMax + radius)
                 return false;
 
             float margin = radius + .06f;
@@ -145,7 +177,9 @@ namespace BorderCollieRanch
                 new(west - .4f, PenNorth + .4f), new(PenEast + .4f, PenNorth + .4f),
                 new(5f, PenSouth - .45f), new(5f, PenSouth + .45f),
                 new(PenEast - .45f, Lane), new(PenEast + .45f, Lane),
-                new(WestBank - .5f, Lane), new(EastBank + .5f, Lane)
+                new(WestBank - .5f, Lane), new(EastBank + .5f, Lane),
+                new(HouseWall.xMin - .35f, HouseWall.yMin - .28f), new(HouseWall.xMax + .35f, HouseWall.yMin - .28f),
+                new(HouseWall.xMin - .35f, HouseWall.yMax + .35f), new(HouseWall.xMax + .35f, HouseWall.yMax + .35f)
             };
             float[] distance = new float[nodes.Length];
             bool[] visited = new bool[nodes.Length];

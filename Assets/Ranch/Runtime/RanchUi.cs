@@ -150,10 +150,12 @@ namespace BorderCollieRanch
 
     internal static class RanchInventoryPanel
     {
-        static readonly string[] Tabs = { "羊群", "羊毛", "玉米", "小麦" };
+        internal enum Tab { Flock, Wool, Corn, Wheat, Dogs }
+        static readonly string[] Tabs = { "羊群", "羊毛", "玉米", "小麦", "牧犬" };
 
         public static void Build(RectTransform panel, Font font, RanchSessionSave save, RanchConfig config, UnityAction close,
-            RanchNoticeTree notices = null, Sprite rounded = null)
+            RanchNoticeTree notices = null, Sprite rounded = null, Tab initialTab = Tab.Flock,
+            Action<int> renameSheep = null, Action<DogBreed> renameDog = null)
         {
             RanchUi.Paint(panel, "侧栏", RanchUi.Left, new Vector2(22, -105), new Vector2(198, 441), RanchUi.Surface);
             RanchUi.Text(panel, font, "背包", new Vector2(31, -25), new Vector2(230, 59), 36, RanchUi.Cream, true);
@@ -168,7 +170,7 @@ namespace BorderCollieRanch
             {
                 int index = i;
                 buttons[i] = RanchUi.Button(panel, font, Tabs[i], new Vector2(32, -123 - i * 57), new Vector2(178, 48), () => Show(index));
-                if (notices != null && i > 0)
+                if (notices != null && i is >= (int)Tab.Wool and <= (int)Tab.Wheat)
                 {
                     int count = i == 1 ? notices.Wool.Count : i == 2 ? notices.Corn.Count : notices.Wheat.Count;
                     RanchUi.SetBadge(RanchUi.CountBadge(buttons[i], font, rounded), count);
@@ -181,26 +183,48 @@ namespace BorderCollieRanch
                     RanchUi.Text(page, font, "开始牧场后可在这里查看。", new Vector2(0, -61), new Vector2(580, 42), 18, RanchUi.Soft);
             else
             {
+                RanchUi.Text(pages[0], font, "小羊吃饱加 1 天长大进度，食槽补喂加半天。",
+                    new Vector2(100, -3), new Vector2(498, 42), 16, RanchUi.Soft);
                 for (int i = 0; i < save.Flock.Length; i++)
                 {
                     SheepSave sheep = save.Flock[i];
                     int columns = save.Flock.Length > 10 ? 3 : 2;
                     int height = save.Flock.Length > 15 ? 43 : 62;
                     int width = 600 / columns;
+                    bool canRename = renameSheep != null && sheep.Id > RanchSession.StartingSheepCount;
+                    int labelWidth = width - (canRename ? 107 : 28);
                     Vector2 at = new(i % columns * width, -57 - i / columns * (height + 7));
                     RectTransform row = RanchUi.Paint(pages[0], sheep.Name, RanchUi.Left, at, new Vector2(width - 10, height), RanchUi.Ink);
-                    string state = sheep.Adult ? $"羊毛 {sheep.WoolDays}/{config.woolDays} 天" :
-                        $"成长 {sheep.GrowthDays + sheep.FeedGrowth * .5f:0.#}/{config.lambDays} 天";
+                    string state = sheep.Adult ? $"羊毛生长 {sheep.WoolDays}/{config.woolDays} 天" :
+                        $"长大进度 {sheep.GrowthDays + sheep.FeedGrowth * .5f:0.#}/{config.lambDays} 天";
                     Text name = RanchUi.Text(row, font, sheep.Id == 1 ? "大白 · 头羊" : sheep.Name,
-                        new Vector2(13, -1), new Vector2(width - 28, 32), 18, RanchUi.Gold, true);
-                    name.verticalOverflow = VerticalWrapMode.Overflow;
-                    RanchUi.Text(row, font, state, new Vector2(13, -28), new Vector2(width - 28, 24), 15, RanchUi.Cream);
+                        new Vector2(13, -1), new Vector2(labelWidth, 32), 18, RanchUi.Gold, true);
+                    name.resizeTextForBestFit = canRename;
+                    name.resizeTextMinSize = 11;
+                    name.resizeTextMaxSize = 18;
+                    RanchUi.Text(row, font, state, new Vector2(13, -28), new Vector2(labelWidth, 24), 15, RanchUi.Cream);
+                    if (canRename)
+                        RanchUi.Button(row, font, "改名", new Vector2(width - 88, -8), new Vector2(66, 31), () => renameSheep(sheep.Id));
                 }
                 Stock(1, $"{save.Wool} 份羊毛", "可到集市出售，也可用来交付林姨的订单。");
                 Stock(2, $"{save.Corn} 株玉米    ·    {save.CornSeeds} 份玉米种子", "玉米可在集市出售。种子在空地上播种。");
                 Stock(3, $"{save.Produce} 株小麦    ·    {save.Seeds} 份小麦种子", "可出售、留种，也可带到羊圈食槽喂小羊。");
+                int dogRow = 0;
+                foreach (DogBreed breed in Enum.GetValues(typeof(DogBreed)))
+                {
+                    if (((save.OwnedDogs | 1) & (1 << (int)breed)) == 0)
+                        continue;
+                    RectTransform row = RanchUi.Paint(pages[(int)Tab.Dogs], "牧犬资料", RanchUi.Left,
+                        new Vector2(0, -57 - dogRow++ * 69), new Vector2(590, 59), RanchUi.Ink);
+                    RanchUi.Text(row, font, RanchDog.DisplayName(breed, save.DogNames), new Vector2(13, -2),
+                        new Vector2(420, 31), 18, RanchUi.Gold, true);
+                    RanchUi.Text(row, font, $"{RanchDog.For(breed).Name} · {(save.ActiveDog == breed ? "出勤中" : "休息中")}",
+                        new Vector2(13, -28), new Vector2(420, 24), 15, RanchUi.Cream);
+                    if (renameDog != null)
+                        RanchUi.Button(row, font, "改名", new Vector2(479, -9), new Vector2(94, 40), () => renameDog(breed));
+                }
             }
-            Show(0);
+            Show((int)initialTab);
 
             void Show(int active)
             {

@@ -41,6 +41,7 @@ namespace BorderCollieRanch
         public CropRaidStage RaidStage { get; private set; }
         public Sheep CropRaider { get; private set; }
         public bool DogChasingRaider => CropRaider != null && RaidStage is (CropRaidStage.Chasing or CropRaidStage.Retreating);
+        public bool DogGuardingField => DogMode is (DogMode.Run or DogMode.Stay) && RanchMap.NearField(DogTarget) && RanchMap.NearField(Dog);
         bool CropRaidActive => CropRaider != null && RaidStage is not (CropRaidStage.Idle or CropRaidStage.Done);
 
         public HerdSimulation(RanchConfig config, RanchSave save = null)
@@ -86,7 +87,8 @@ namespace BorderCollieRanch
 
         public bool SendDog(Vector2 target)
         {
-            if (!RanchMap.Walkable(target, ActorRadius, Session, false))
+            if (!RanchMap.Walkable(target, ActorRadius, Session, false) ||
+                !Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.SendDogCost))
                 return false;
             DogTarget = target;
             DogMode = DogMode.Run;
@@ -102,6 +104,15 @@ namespace BorderCollieRanch
             dogRepath = 0;
         }
 
+        public void ReturnFromHouse()
+        {
+            RecallDog();
+            Player = RanchMap.HouseDoor + new Vector2(0f, -.24f);
+            Dog = Player + new Vector2(.62f, 0f);
+            DogTarget = Dog;
+            PlayerMotion = DogMotion = Vector2.zero;
+        }
+
         public bool StartGuidedReturn()
         {
             if (!Session.CanStartReturn)
@@ -109,6 +120,8 @@ namespace BorderCollieRanch
             if (Session.HomeCount == Session.Flock.Count)
                 return Session.StartReturn();
             if (!TryHerdTarget(out Vector2 target, headingHome: true))
+                return false;
+            if (!Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.ReturnCost))
                 return false;
             DogMode = DogMode.Herd;
             DogTarget = target;
@@ -127,6 +140,8 @@ namespace BorderCollieRanch
                 RecallDog();
                 return true;
             }
+            if (!Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.HerdCost))
+                return false;
             DogMode = DogMode.Herd;
             DogTarget = Dog;
             herdRetarget = dogRepath = 0f;
@@ -603,6 +618,8 @@ namespace BorderCollieRanch
             sheep.PenPose = PenIdle.None;
             Vector2 pos = sheep.Position;
             Vector2 desired = Vector2.zero;
+            if (RaidStage is (CropRaidStage.Approaching or CropRaidStage.Eating) && DogGuardingField && RanchMap.NearField(pos))
+                SendDogAfterRaider();
             if (RaidStage is CropRaidStage.Approaching or CropRaidStage.Eating)
             {
                 if (cropRaidPlant < 0 || !Session.HasCropPlant(cropRaidPlant))
@@ -641,8 +658,10 @@ namespace BorderCollieRanch
                 }
                 if (RaidStage == CropRaidStage.Eating && cropRaidFeeding >= CropRaidEatingSeconds)
                 {
-                    RaidStage = CropRaidStage.Chasing;
-                    dogRepath = 0f;
+                    if (Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.ChaseCost))
+                        SendDogAfterRaider();
+                    else
+                        EndCropRaid();
                 }
             }
             else if (RaidStage == CropRaidStage.Chasing && (Dog - RaidDogPosition(pos)).sqrMagnitude <= .42f * .42f)
@@ -659,6 +678,12 @@ namespace BorderCollieRanch
                 }
             }
             MoveSheep(sheep, desired, 2.45f, dt);
+        }
+
+        void SendDogAfterRaider()
+        {
+            RaidStage = CropRaidStage.Chasing;
+            dogRepath = 0f;
         }
 
         void EndCropRaid()
