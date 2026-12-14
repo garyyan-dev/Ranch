@@ -20,6 +20,8 @@ namespace BorderCollieRanch
         int cropRaidPlant = -1;
         float time;
         bool groupLeaving;
+        public bool InHouse { get; private set; }
+        public bool DogIndoors { get; private set; }
         float dogRepath;
         Vector2 dogWaypoint;
         float herdRetarget;
@@ -59,11 +61,21 @@ namespace BorderCollieRanch
             PlayerFacing = save.PlayerFacing;
             DogFacing = save.DogFacing;
             time = save.Time;
+            if (!Session.HillUnlocked)
+            {
+                // Early saves allowed free walking across the northern boundary.
+                Player = RanchMap.BelowHill(Player);
+                Dog = RanchMap.BelowHill(Dog);
+                DogTarget = RanchMap.BelowHill(DogTarget);
+                foreach (var sheep in Session.Flock) sheep.Position = RanchMap.BelowHill(sheep.Position);
+            }
             RestoreCropRaid(save);
+            if (save.Indoors) EnterHouse(save.DogStayedOutside);
         }
 
         public RanchSave Capture() => new()
         {
+            Indoors = InHouse, DogStayedOutside = InHouse && !DogIndoors,
             Session = Session.Capture(), Player = Player, Dog = Dog, DogTarget = DogTarget, DogMode = DogMode,
             PlayerFacing = PlayerFacing, DogFacing = DogFacing, Time = time,
             CropRaidDay = cropRaidDay, CropRaiderId = lastRaiderId, CropRaidFeeding = cropRaidFeeding, CropRaidStage = RaidStage,
@@ -104,10 +116,36 @@ namespace BorderCollieRanch
             dogRepath = 0;
         }
 
-        public void ReturnFromHouse()
+        internal void FinishHerding()
         {
+            if (!InHouse)
+            {
+                RecallDog();
+                return;
+            }
+            DogMode = DogMode.Stay;
+            DogTarget = Dog;
+            AwaitingReturnDog = false;
+            dogRepath = 0f;
+        }
+
+        internal void EnterHouse(bool stayedOutside = false)
+        {
+            if (InHouse) return;
+            InHouse = true;
+            DogIndoors = !stayedOutside && DogMode == DogMode.Follow && !DogChasingRaider;
+            PlayerMotion = Vector2.zero;
+            if (DogIndoors) DogMotion = Vector2.zero;
+        }
+
+        public void ReturnFromInterior(Vector2 doorstep)
+        {
+            Player = doorstep;
+            PlayerMotion = Vector2.zero;
+            bool workingOutside = InHouse && !DogIndoors;
+            InHouse = DogIndoors = false;
+            if (workingOutside) return;
             RecallDog();
-            Player = RanchMap.HouseDoor + new Vector2(0f, -.24f);
             Dog = Player + new Vector2(.62f, 0f);
             DogTarget = Dog;
             PlayerMotion = DogMotion = Vector2.zero;
@@ -162,7 +200,7 @@ namespace BorderCollieRanch
 
             DogIsDriving = false;
             UpdateCropRaid();
-            UpdateDog(dt);
+            if (!DogIndoors) UpdateDog(dt);
             groupLeaving = false;
             leader = null;
             foreach (Sheep sheep in Session.Flock)
@@ -173,7 +211,7 @@ namespace BorderCollieRanch
                     groupLeaving = true;
             }
             foreach (Sheep sheep in Session.Flock)
-                if (AwaitingReturnDog)
+                if (AwaitingReturnDog && (InHouse || (sheep.Position - Player).sqrMagnitude > 1.4f * 1.4f))
                 {
                     sheep.Velocity = Vector2.zero;
                     sheep.Eating = sheep.EatingCrop = false;
@@ -199,7 +237,7 @@ namespace BorderCollieRanch
                     if (TryHerdTarget(out Vector2 herdTarget))
                         DogTarget = herdTarget;
                     else
-                        RecallDog();
+                        FinishHerding();
                 }
             }
             Vector2 clearDog = RanchMap.ClearClosedGate(Dog, ActorRadius, Session);
@@ -246,7 +284,7 @@ namespace BorderCollieRanch
                 {
                     returnDogBlocked = (Dog - before).sqrMagnitude < .000004f ? returnDogBlocked + dt : 0f;
                     if (returnDogBlocked > 1.2f)
-                        RecallDog();
+                        FinishHerding();
                 }
             }
         }
@@ -335,8 +373,8 @@ namespace BorderCollieRanch
 
             RanchDog breed = RanchDog.For(Session.ActiveDog);
             float dogRange = DogMode == DogMode.Follow ? breed.Range * .78f : breed.Range;
-            Vector2 playerPressure = Pressure(pos, Player, PlayerMotion, 3.35f);
-            Vector2 dogPressure = Pressure(pos, Dog, DogMotion, dogRange);
+            Vector2 playerPressure = InHouse ? Vector2.zero : Pressure(pos, Player, PlayerMotion, 3.35f);
+            Vector2 dogPressure = DogIndoors ? Vector2.zero : Pressure(pos, Dog, DogMotion, dogRange);
             if (!AwaitingReturnDog && !DogChasingRaider && dogPressure.sqrMagnitude > .12f)
                 DogIsDriving = true;
             Vector2 playerForce = playerPressure * 3.1f;
@@ -493,6 +531,20 @@ namespace BorderCollieRanch
                 else
                     speedLimit = playerPressure.sqrMagnitude > .025f ? 2.25f : UnassistedReturnSpeed;
             }
+            // At close range steering towards a gate, the dog or a wall can cancel player pressure.
+            if (playerPressure.sqrMagnitude > .36f && Session.Phase != DayPhase.Completed)
+            {
+                Vector2 away = playerPressure.normalized;
+                float clearance = Vector2.Dot(desired, away);
+                if (clearance < 1.7f) desired += away * (1.7f - clearance);
+                if (!RanchMap.Walkable(pos + desired.normalized * .16f, SheepRadius, Session, true))
+                {
+                    Vector2 side = new(-away.y, away.x);
+                    if (Vector2.Dot(side, sheep.Velocity) < 0) side = -side;
+                    if (!RanchMap.Walkable(pos + side * .15f, SheepRadius, Session, true)) side = -side;
+                    desired = side * 1.85f;
+                }
+            }
             MoveSheep(sheep, desired, speedLimit, dt);
         }
 
@@ -618,6 +670,12 @@ namespace BorderCollieRanch
             sheep.PenPose = PenIdle.None;
             Vector2 pos = sheep.Position;
             Vector2 desired = Vector2.zero;
+            if (!InHouse && RaidStage == CropRaidStage.Eating && (Player - pos).sqrMagnitude < 1.4f * 1.4f)
+            {
+                EndCropRaid();
+                MoveSheep(sheep, Pressure(pos, Player, PlayerMotion, 3.35f) * 3, 2.45f, dt);
+                return;
+            }
             if (RaidStage is (CropRaidStage.Approaching or CropRaidStage.Eating) && DogGuardingField && RanchMap.NearField(pos))
                 SendDogAfterRaider();
             if (RaidStage is CropRaidStage.Approaching or CropRaidStage.Eating)
@@ -658,7 +716,7 @@ namespace BorderCollieRanch
                 }
                 if (RaidStage == CropRaidStage.Eating && cropRaidFeeding >= CropRaidEatingSeconds)
                 {
-                    if (Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.ChaseCost))
+                    if (!DogIndoors && Session.Energy.TrySpendDog(Session.ActiveDog, RanchEnergy.ChaseCost))
                         SendDogAfterRaider();
                     else
                         EndCropRaid();

@@ -26,6 +26,7 @@ namespace BorderCollieRanch
         public const float BridgeHalf = 1.25f;
         public static readonly Vector2 Gate = new(PenEast, Lane);
         public static readonly Vector2 Trough = new(4.07f, 15.13f);
+        public static readonly Vector2 Trike = new(11.85f, 6.3f);
         public static readonly Vector2 Market = new(8.1f, 6.75f);
         public static readonly Vector2 HouseDoor = new(5.65f, 17.25f);
         static readonly Rect HouseWall = Rect.MinMaxRect(3.56f, 17.28f, 7.75f, 19.02f);
@@ -41,7 +42,10 @@ namespace BorderCollieRanch
         public static readonly Vector2 BridgeSign = new(19f, 13.83f);
         public static readonly Vector2 PastureSign = new(27.2f, 16.25f);
         public static readonly Vector2 MarketSign = new(8.1f, 9.05f);
-        public static readonly Vector2 HillSign = new(29.7f, 19.3f);
+        public static readonly Vector2 HillSign = new(29.7f, 21.55f);
+        public static readonly Vector2 HillGate = new(HillSign.x, Pasture.yMin + Pasture.height * .8f);
+        public static bool NearHillGate(Vector2 p) => (p - HillGate).sqrMagnitude <= 1.85f * 1.85f;
+        public static Vector2 BelowHill(Vector2 at) => at.x >= EastBank ? new(at.x, Mathf.Min(at.y, HillGate.y - .5f)) : at;
         public static bool OnHill(int patch) => (patch < OriginalGrassPatchCount ? patch / GrassColumns :
             (patch - OriginalGrassPatchCount) / EastGrassColumns) >= 8;
 
@@ -100,6 +104,9 @@ namespace BorderCollieRanch
         {
             if (pos.x < radius + .35f || pos.x > Width - radius - .35f ||
                 pos.y < radius + .35f || pos.y > Height - radius - .35f)
+                return false;
+
+            if (!session.HillUnlocked && pos.x >= EastBank && pos.y > HillGate.y - radius)
                 return false;
 
             if (pos.x > WestBank - radius && pos.x < EastBank + radius &&

@@ -150,8 +150,8 @@ namespace BorderCollieRanch
 
     internal static class RanchInventoryPanel
     {
-        internal enum Tab { Flock, Wool, Corn, Wheat, Dogs }
-        static readonly string[] Tabs = { "羊群", "羊毛", "玉米", "小麦", "牧犬" };
+        internal enum Tab { Flock, Wool, Corn, Wheat, Dogs, Supplies }
+        static readonly string[] Tabs = { "羊群", "羊毛", "玉米", "小麦", "牧犬", "农具物资" };
 
         public static void Build(RectTransform panel, Font font, RanchSessionSave save, RanchConfig config, UnityAction close,
             RanchNoticeTree notices = null, Sprite rounded = null, Tab initialTab = Tab.Flock,
@@ -159,7 +159,7 @@ namespace BorderCollieRanch
         {
             RanchUi.Paint(panel, "侧栏", RanchUi.Left, new Vector2(22, -105), new Vector2(198, 441), RanchUi.Surface);
             RanchUi.Text(panel, font, "背包", new Vector2(31, -25), new Vector2(230, 59), 36, RanchUi.Cream, true);
-            RanchUi.Text(panel, font, save == null ? "暂无存档" : $"金币 {save.Coins}    牧场第 {save.Day} 天",
+            RanchUi.Text(panel, font, save == null ? "暂无存档" : $"金币 {save.Coins - save.FineDebt}    牧场第 {save.Day} 天",
                 new Vector2(442, -29), new Vector2(270, 48), 18, RanchUi.Gold, false, TextAnchor.MiddleRight);
             RanchUi.Button(panel, font, "返回", new Vector2(752, -31), new Vector2(133, 43), close);
             RanchUi.Paint(panel, "内容底", RanchUi.Left, new Vector2(235, -105), new Vector2(652, 441), RanchUi.Surface);
@@ -209,6 +209,18 @@ namespace BorderCollieRanch
                 Stock(1, $"{save.Wool} 份羊毛", "可到集市出售，也可用来交付林姨的订单。");
                 Stock(2, $"{save.Corn} 株玉米    ·    {save.CornSeeds} 份玉米种子", "玉米可在集市出售。种子在空地上播种。");
                 Stock(3, $"{save.Produce} 株小麦    ·    {save.Seeds} 份小麦种子", "可出售、留种，也可带到羊圈食槽喂小羊。");
+                Stock((int)Tab.Supplies, $"木材 {save.Land?.Wood ?? 0} 份 · 化肥 {save.Land?.Fertilizer ?? 0} 份 · 羊饲料 {save.SheepFeed} 份",
+                    save.Land?.AdvancedHoe == true ? "高级锄头 · 已拥有" : "可到集市购买高级锄头。");
+                var supplies = pages[(int)Tab.Supplies];
+                RanchUi.Text(supplies, font, $"黄金 {save.Gold} 块  ·  西瓜 {save.Melons} 个  ·  南瓜 {save.Pumpkins} 个  ·  瓜种 {save.MelonSeeds} 份",
+                    new Vector2(0, -189), new Vector2(590, 42), 22, RanchUi.Gold, true);
+                RanchUi.Text(supplies, font, $"集市收黄金每块 {RanchMineProgress.GoldPrice} 金币，南瓜每个 {RanchSession.PumpkinPrice} 金币。按 C 进城卖西瓜。",
+                    new Vector2(0, -238), new Vector2(590, 38), 17, RanchUi.Soft);
+                RanchUi.Text(supplies, font, save.HillUnlocked ? "山坡钥匙 · 已使用，山坡草场已开放" :
+                    save.StageIntroSeen ? "山坡钥匙 · 过桥向东北走，在山坡门按 E 开锁" : "三日结算后，林姨会送你山坡钥匙。",
+                    new Vector2(0, -305), new Vector2(590, 58), 19, RanchUi.Cream, true);
+                if (notices != null)
+                    RanchUi.SetBadge(RanchUi.CountBadge(buttons[(int)Tab.Supplies], font, rounded), notices.Gold.Count + notices.Pumpkins.Count);
                 int dogRow = 0;
                 foreach (DogBreed breed in Enum.GetValues(typeof(DogBreed)))
                 {

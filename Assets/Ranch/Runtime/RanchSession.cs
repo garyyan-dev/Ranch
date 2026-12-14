@@ -6,7 +6,7 @@ namespace BorderCollieRanch
     public enum DayPhase { Morning, Outbound, Returning, Evening, Completed }
     public enum CropStage { Empty, Growing, Ready }
     public enum CropKind { Wheat, Corn }
-    public enum Trade { SellWool, SellCrop, SellAdult, BuySeed, BuyLamb, Expand, KeepSeed, BuyCornSeed, SellCorn, BuyMeal, BuyDogFood, BuySapling }
+    public enum Trade { SellWool, SellCrop, SellAdult, BuySeed, BuyLamb, Expand, KeepSeed, BuyCornSeed, SellCorn, BuyMeal, BuyDogFood, BuySapling, BuyHoe, BuySheepFeed, BuyFertilizer, SellWood, SellGold, SellPumpkin }
     public enum RanchWeather { Clear, Rain, Wind }
     public enum SheepBreed { Woolly, Leader, BlackHead, BareHead }
     public enum PenIdle { None, Lying, Grooming, Wandering }
@@ -101,10 +101,10 @@ namespace BorderCollieRanch
             return false;
         }
 
-        public bool Feed(int day, RanchConfig config)
+        public bool Feed(int day, RanchConfig config, int halfDays = 1)
         {
             LastFeedDay = day;
-            FeedGrowth++;
+            FeedGrowth += halfDays;
             return CheckMaturity(config);
         }
 
@@ -143,6 +143,7 @@ namespace BorderCollieRanch
         public const int FinalDay = 10;
         public const int SeedWheatCost = 6;
         public const int FeedWheatCost = 3;
+        public const int SheepFeedPrice = 3;
         public const int MarketOrderDay = OpeningDays + 1;
         public const int MarketOrderWool = 2;
         public const int MarketOrderReward = 16;
@@ -158,11 +159,14 @@ namespace BorderCollieRanch
         int nextId;
         bool purchaseUsed;
         int lambsBoughtTonight;
+        bool cropFertilized;
         float cropGrowth;
 
         public int Day { get; private set; } = 1;
         internal RanchEnergy Energy { get; } = new();
         internal RanchLand Land { get; } = new();
+        internal RanchMineProgress Mine { get; private set; }
+        public int SheepFeed { get; private set; }
         public string SeasonId { get; private set; } = System.Guid.NewGuid().ToString("N");
         public RanchScore FinalScore { get; internal set; }
         public DayPhase Phase { get; private set; } = DayPhase.Morning;
@@ -176,7 +180,15 @@ namespace BorderCollieRanch
         public bool SeasonCompleted => Phase == DayPhase.Completed;
         public bool GateOpen => Phase is DayPhase.Outbound or DayPhase.Returning;
         public bool ServiceGateOpen { get; private set; }
-        public bool HillUnlocked => Day > OpeningDays;
+        public bool HillUnlocked { get; private set; }
+        public bool HasHillKey => StageIntroSeen && !HillUnlocked;
+        public int Gold { get; private set; }
+        public int Pumpkins { get; private set; }
+        public const int PumpkinCost = 2, PumpkinPrice = 3, StreetFine = 10;
+        public int Melons { get; private set; } = 1;
+        public int MelonSeeds { get; private set; }
+        public RanchTownState Town { get; private set; } = new();
+        public const int MelonCost = 2, MelonSeedCost = 2, MelonYield = 3;
         public bool GrazingOnHill { get; private set; }
         public bool MarketOrderDelivered { get; private set; }
         public bool StageIntroSeen { get; private set; }
@@ -241,6 +253,7 @@ namespace BorderCollieRanch
                 Restore(save);
                 return;
             }
+            Mine = new RanchMineProgress(SeasonId);
             RestoreCropPlants();
             Crop = CropStage.Growing;
             CropReadyDay = Day + config.cropDays;
@@ -257,10 +270,12 @@ namespace BorderCollieRanch
 
         public RanchSessionSave Capture() => new()
         {
-            Day = Day, SeasonId = SeasonId, FinalScore = FinalScore, Phase = Phase, Coins = Coins, Wool = Wool, Produce = Produce, Seeds = Seeds,
+            Day = Day, SeasonId = SeasonId, FinalScore = FinalScore, Phase = Phase, Coins = Mathf.Max(0, Coins), FineDebt = Mathf.Max(0, -Coins), Wool = Wool, Produce = Produce, Seeds = Seeds,
             Corn = Corn, CornSeeds = CornSeeds, CropKind = CropKind, ActiveDog = ActiveDog, OwnedDogs = ownedDogs,
             DogNames = (string[])dogNames.Clone(), Energy = Energy.Capture(), Land = Land.Capture(),
-            Expanded = Expanded, Crop = Crop, CropReadyDay = CropReadyDay, CropGrowth = cropGrowth,
+            Mine = Mine.Capture(), SheepFeed = SheepFeed, Gold = Gold, HillUnlocked = HillUnlocked,
+            Melons = Melons, MelonSeeds = MelonSeeds, Pumpkins = Pumpkins, Town = Town.Copy(),
+            Expanded = Expanded, Crop = Crop, CropReadyDay = CropReadyDay, CropGrowth = cropGrowth, CropFertilized = cropFertilized,
             CropPlantsRemaining = CropPlantsRemaining, CropPlants = (bool[])cropPlants.Clone(),
             PastureGrass = (float[])pastureGrass.Clone(), CompletedRoundTrips = CompletedRoundTrips,
             PastureWear = (float[])pastureWear.Clone(), ServiceGateOpen = ServiceGateOpen,
@@ -280,9 +295,22 @@ namespace BorderCollieRanch
             Phase = Day > FinalDay ? DayPhase.Completed : save.Phase;
             if (SeasonCompleted && save.FinalScore?.SeasonId == SeasonId)
                 FinalScore = save.FinalScore;
-            Coins = save.Coins;
+            Coins = save.Coins - save.FineDebt;
+            Gold = save.Gold;
+            Pumpkins = save.Pumpkins;
+            Melons = save.Melons;
+            MelonSeeds = save.MelonSeeds;
+            Town = save.Town?.Copy() ?? new RanchTownState();
+            if (save.Town == null)
+            {
+                Town.Served[0] = save.CustomersServed;
+                Town.Depart(Melons);
+            }
+            HillUnlocked = Day > OpeningDays && save.HillUnlocked;
             Energy.Restore(save.Energy);
             Land.Restore(save.Land);
+            Mine = new RanchMineProgress(SeasonId, save.Mine, Land.Occupied);
+            SheepFeed = Mathf.Max(0, save.SheepFeed);
             Wool = save.Wool;
             Produce = save.Produce;
             Seeds = save.Seeds;
@@ -297,6 +325,7 @@ namespace BorderCollieRanch
             Expanded = save.Expanded;
             Crop = save.Crop;
             CropReadyDay = save.CropReadyDay;
+            cropFertilized = save.CropFertilized;
             cropGrowth = save.CropGrowth;
             CropPlantsRemaining = save.CropPlantsRemaining;
             save.CropPlants.CopyTo(cropPlants, 0);
@@ -310,7 +339,7 @@ namespace BorderCollieRanch
             ServiceGateOpen = save.ServiceGateOpen && Phase == DayPhase.Evening;
             MarketOrderDelivered = save.MarketOrderDelivered;
             GrazingOnHill = HillUnlocked && save.GrazingOnHill;
-            StageIntroSeen = HillUnlocked && save.StageIntroSeen;
+            StageIntroSeen = Day > OpeningDays && (save.StageIntroSeen || HillUnlocked);
             CompletedRoundTrips = save.CompletedRoundTrips;
             RecoveredStray = save.RecoveredStray;
             Sheared = save.Sheared;
@@ -391,6 +420,7 @@ namespace BorderCollieRanch
             if (Day >= FinalDay || Phase != DayPhase.Evening || HomeCount != flock.Count)
                 return false;
             Day++;
+            Town = new RanchTownState();
             Phase = DayPhase.Morning;
             ServiceGateOpen = false;
             LambsArrivedToday = lambsBoughtTonight;
@@ -434,25 +464,29 @@ namespace BorderCollieRanch
                 grewToday.Add(sheep);
         }
 
-        public string FeedBlock(Sheep sheep)
+        public string FeedBlock(Sheep sheep, bool useFeed = false)
         {
             if (SeasonCompleted)
                 return "本季牧场已经结算。";
             if (sheep == null || !flock.Contains(sheep) || sheep.Adult || !RanchMap.InPen(sheep.Position, Expanded))
                 return "等小羊回到羊圈，就能在食槽喂它。";
             if (sheep.LastFeedDay == Day)
-                return "这只小羊今天已经吃过小麦了。";
+                return "这只小羊今天已经补喂过了。";
             if (!Energy.CanWork(RanchWork.Feed))
                 return "体力不足，回屋休息或吃饭。";
-            return Produce < FeedWheatCost ? $"喂食需要 {FeedWheatCost} 株小麦。" : null;
+            return useFeed ? (SheepFeed == 0 ? "背包里没有羊饲料。" : null) :
+                Produce < FeedWheatCost ? $"喂食需要 {FeedWheatCost} 株小麦。" : null;
         }
 
-        public bool TryFeed(Sheep sheep)
+        public bool TryFeed(Sheep sheep, bool useFeed = false)
         {
-            if (FeedBlock(sheep) != null || !Energy.TryWork(RanchWork.Feed))
+            if (FeedBlock(sheep, useFeed) != null || !Energy.TryWork(RanchWork.Feed))
                 return false;
-            Produce -= FeedWheatCost;
-            if (sheep.Feed(Day, config))
+            if (useFeed)
+                SheepFeed--;
+            else
+                Produce -= FeedWheatCost;
+            if (sheep.Feed(Day, config, useFeed ? 2 : 1))
                 MaturedLambCount++;
             grewToday.Add(sheep);
             return true;
@@ -479,7 +513,89 @@ namespace BorderCollieRanch
             return true;
         }
 
-        public void MarkStageIntroSeen() => StageIntroSeen = HillUnlocked;
+        public void MarkStageIntroSeen() => StageIntroSeen = Day > OpeningDays;
+
+        public bool UnlockHill(Vector2 position)
+        {
+            if (!HasHillKey || SeasonCompleted || !RanchMap.NearHillGate(position)) return false;
+            HillUnlocked = true;
+            MelonSeeds += 2;
+            if (Phase is DayPhase.Morning or DayPhase.Outbound && GrazedCount == 0)
+                ToggleGrazingGround();
+            return true;
+        }
+
+        public int WholesalePrice(MarketGoods goods) => goods switch
+        {
+            MarketGoods.Pumpkin => PumpkinCost,
+            MarketGoods.Melon => MelonCost,
+            MarketGoods.MelonSeed => MelonSeedCost,
+            MarketGoods.WheatSeed => config.seedPrice,
+            MarketGoods.CornSeed => config.cornSeedPrice,
+            MarketGoods.Meal => RanchEnergy.MealPrice,
+            MarketGoods.DogFood => RanchEnergy.DogFoodPrice,
+            MarketGoods.Feed => SheepFeedPrice,
+            MarketGoods.Sapling => RanchLand.TreePrice,
+            _ => 0
+        };
+
+        public string WholesaleBlock(MarketGoods goods)
+        {
+            if (SeasonCompleted || Town.StallHere < 0 || Town.StallHere != (int)goods) return "请骑到对应摊位前。";
+            if (!Town.MarketOpen) return "进货时间为凌晨 01:00 至 04:00。";
+            if (goods is (MarketGoods.Melon or MarketGoods.Pumpkin) && Town.Load >= RanchTownState.Capacity) return "车已装满，请先卖瓜或回牧场卸货。";
+            if (!CanSowToday && goods is MarketGoods.MelonSeed or MarketGoods.WheatSeed or MarketGoods.CornSeed)
+                return "本季已来不及播种。";
+            return Coins < WholesalePrice(goods) ? "金币不足，可以回牧场收获西瓜。" : null;
+        }
+
+        internal bool BuyWholesale(MarketGoods goods)
+        {
+            if (WholesaleBlock(goods) != null) return false;
+            switch (goods)
+            {
+                case MarketGoods.Pumpkin: Pumpkins++; Town.PumpkinCargo++; break;
+                case MarketGoods.Melon: Melons++; Town.Cargo++; break;
+                case MarketGoods.MelonSeed: MelonSeeds++; break;
+                case MarketGoods.WheatSeed: Seeds++; break;
+                case MarketGoods.CornSeed: CornSeeds++; break;
+                case MarketGoods.Meal: Energy.AddMeal(); break;
+                case MarketGoods.DogFood: Energy.AddDogFood(); break;
+                case MarketGoods.Feed: SheepFeed++; break;
+                case MarketGoods.Sapling: Land.AddSapling(); break;
+                default: return false;
+            }
+            Coins -= WholesalePrice(goods);
+            return true;
+        }
+
+        internal string AdvanceTown(float dt)
+        {
+            if (!Town.Tick(dt)) return null;
+            if (Melons > 0)
+            {
+                int seized = Melons;
+                Melons = Town.Cargo = 0;
+                return $"城管没收全部西瓜，共 {seized} 个。";
+            }
+            Coins -= StreetFine;
+            return $"没有西瓜，城管罚款 {StreetFine} 金币。";
+        }
+
+        internal bool ServeCustomer()
+        {
+            int i = Town.Selling;
+            if (SeasonCompleted || i < 0 || Town.SiteHere != i || Town.Closed[i] > 0 || Town.Patrol == i || Town.Arrival > 0) return false;
+            int quantity = Town.Demand(i);
+            if (quantity == 0 || Town.Cargo < quantity || Melons < quantity) return false;
+            Melons -= quantity;
+            Town.Cargo -= quantity;
+            Coins += quantity * Town.Price(Day, i);
+            Town.Served[i]++;
+            Town.Arrival = 2.65f;
+            Sold = true;
+            return true;
+        }
 
         public void GrowCrops(float dt)
         {
@@ -490,7 +606,11 @@ namespace BorderCollieRanch
             }
         }
 
-        internal bool GrassCovered(int index) => Land.Occupied(RanchMap.LandCell(RanchMap.GrassPatchPosition(index)));
+        internal bool GrassCovered(int index)
+        {
+            Vector2Int cell = RanchMap.LandCell(RanchMap.GrassPatchPosition(index));
+            return Land.Occupied(cell) || Mine.Discovered && Mine.Cell == cell;
+        }
         public float GrassRemaining(int index) => pastureGrass[index] / GrassPerPatch;
 
         public (int River, int Hill) PastureGrassPercentages()
@@ -664,6 +784,7 @@ namespace BorderCollieRanch
                 CornSeeds--;
             CropKind = kind;
             Crop = CropStage.Growing;
+            cropFertilized = false;
             CropReadyDay = Day + config.cropDays;
             cropGrowth = 0f;
             RestoreCropPlants();
@@ -673,12 +794,12 @@ namespace BorderCollieRanch
         static int SalePrice(int quantity, int maximum) => quantity == 0 ? 0 :
             (int)System.Math.Clamp((long)quantity * maximum / RanchMap.CropPlantCount, 1, int.MaxValue);
 
-        static int LandCost(LandTool tool) => tool switch
+        int LandCost(LandTool tool) => tool switch
         {
-            LandTool.Till => 4,
+            LandTool.Till => Land.AdvancedHoe ? 2 : 4,
             LandTool.Tree => 8,
             LandTool.Harvest => 5,
-            LandTool.Wheat or LandTool.Corn => 6,
+            LandTool.Wheat or LandTool.Corn or LandTool.Melon => Land.AdvancedHoe ? 4 : 6,
             _ => 0
         };
 
@@ -686,10 +807,20 @@ namespace BorderCollieRanch
         {
             if (SeasonCompleted)
                 return "本季牧场已经结算。";
+            if (tool == LandTool.Fertilize && RanchMap.Field.Contains(RanchMap.LandCenter(cell)))
+            {
+                if (Crop != CropStage.Growing)
+                    return "请选择还在生长的庄稼。";
+                if (cropFertilized)
+                    return "这块农田已经施过肥。";
+                return Land.Fertilizer == 0 ? "化肥用完了，可到集市购买。" : null;
+            }
             if (!RanchMap.BuildableLand(cell))
                 return "请选择桥东空旷的草地。";
             if (!HillUnlocked && RanchMap.OnHill(RanchMap.LandCenter(cell)))
-                return "山坡草场第 4 天开放。";
+                return HasHillKey ? "到山坡门按 E 用钥匙开锁。" : "三日结算后向林姨领取山坡钥匙。";
+            if (Mine.Discovered && cell == Mine.Cell)
+                return "这是金矿入口，靠近后按 E 进入。";
 
             bool occupied = Land.Tiles.TryGetValue(cell, out RanchLandTile tile);
             string blocked = tool switch
@@ -697,13 +828,17 @@ namespace BorderCollieRanch
                 LandTool.Till when occupied => "这格已经开垦或种了树。",
                 LandTool.Tree when occupied => "树苗需要一格空草地。",
                 LandTool.Tree when Land.Saplings == 0 => "树苗用完了，可到集市购买。",
-                LandTool.Wheat or LandTool.Corn when !occupied || tile.Plant != LandPlant.None => "请先开垦一格空农田。",
-                LandTool.Wheat or LandTool.Corn when !CanSowToday => "本季剩余天数不足，庄稼来不及成熟。",
+                LandTool.Wheat or LandTool.Corn or LandTool.Melon when !occupied || tile.Plant != LandPlant.None => "请先开垦一格空农田。",
+                LandTool.Wheat or LandTool.Corn or LandTool.Melon when !CanSowToday => "本季剩余天数不足，庄稼来不及成熟。",
+                LandTool.Melon when MelonSeeds == 0 => "瓜种用完了，按 C 进城买瓜种。",
                 LandTool.Wheat when Seeds == 0 => "小麦种子用完了。",
                 LandTool.Corn when CornSeeds == 0 => "玉米种子用完了。",
-                LandTool.Harvest when !tile.ReadyToHarvest(Day) => tile.Plant is (LandPlant.Wheat or LandPlant.Corn)
-                    ? $"第 {tile.ReadyDay} 天可以收割。" : "这格没有可收割的庄稼。",
-                LandTool.RestoreGrass when !occupied || tile.Plant is (LandPlant.Wheat or LandPlant.Corn) => "空农田和树木可以恢复成草地。",
+                LandTool.Harvest when tile.Plant == LandPlant.None => "这格没有可采收的作物或树木。",
+                LandTool.Harvest when Day < tile.ReadyDay => $"第 {tile.ReadyDay} 天可以采收。",
+                LandTool.Fertilize when tile.Plant is not (LandPlant.Wheat or LandPlant.Corn or LandPlant.Melon) || tile.ReadyDay <= Day => "请选择还在生长的庄稼。",
+                LandTool.Fertilize when tile.Fertilized => "这格已经施过肥。",
+                LandTool.Fertilize when Land.Fertilizer == 0 => "化肥用完了，可到集市购买。",
+                LandTool.RestoreGrass when !occupied || tile.Plant is (LandPlant.Wheat or LandPlant.Corn or LandPlant.Melon) => "空农田和树木可以恢复成草地。",
                 _ => null
             };
             return blocked ?? (Energy.Player < LandCost(tool) ? "体力不足，回屋休息或吃饭。" : null);
@@ -716,7 +851,8 @@ namespace BorderCollieRanch
             switch (tool)
             {
                 case LandTool.Till:
-                    Land.Dig(cell);
+                    if (!Mine.RevealIfHere(cell))
+                        Land.Dig(cell);
                     break;
                 case LandTool.Wheat:
                     Seeds--;
@@ -726,11 +862,22 @@ namespace BorderCollieRanch
                     CornSeeds--;
                     Land.Sow(cell, LandPlant.Corn, Day + config.cropDays);
                     break;
+                case LandTool.Melon:
+                    MelonSeeds--;
+                    Land.Sow(cell, LandPlant.Melon, Day + config.cropDays);
+                    break;
                 case LandTool.Tree:
                     Land.PlantTree(cell, Day);
                     break;
                 case LandTool.Harvest:
-                    if (Land.Tiles[cell].Plant == LandPlant.Wheat)
+                    if (Land.Tiles[cell].Plant == LandPlant.Tree)
+                    {
+                        Land.CutTree(cell);
+                        break;
+                    }
+                    if (Land.Tiles[cell].Plant == LandPlant.Melon)
+                        Melons += MelonYield;
+                    else if (Land.Tiles[cell].Plant == LandPlant.Wheat)
                         Produce += RanchLand.CropYield;
                     else
                         Corn += RanchLand.CropYield;
@@ -740,7 +887,28 @@ namespace BorderCollieRanch
                 case LandTool.RestoreGrass:
                     Land.RestoreGrass(cell);
                     break;
+                case LandTool.Fertilize:
+                    if (RanchMap.Field.Contains(RanchMap.LandCenter(cell)))
+                    {
+                        Land.ConsumeFertilizer();
+                        cropFertilized = true;
+                        CropReadyDay = Mathf.Max(Day, CropReadyDay - 1);
+                        if (CropReadyDay == Day)
+                            Crop = CropStage.Ready;
+                    }
+                    else
+                        Land.Fertilize(cell, Day);
+                    break;
             }
+            return true;
+        }
+
+        internal bool TryMineVein(int vein)
+        {
+            if (SeasonCompleted || !Mine.CanMine(vein, Day) || !Energy.TrySpendPlayer(RanchMineProgress.MineCost))
+                return false;
+            Mine.ClaimVein(vein, Day);
+            Gold++;
             return true;
         }
 
@@ -810,6 +978,10 @@ namespace BorderCollieRanch
 
             switch (trade)
             {
+                case Trade.SellPumpkin:
+                    return Pumpkins == 0 ? "背包里没有南瓜。" : null;
+                case Trade.SellGold:
+                    return Gold == 0 ? "背包里没有黄金。" : null;
                 case Trade.SellWool:
                     return Wool == 0 ? "背包里没有羊毛。" : null;
                 case Trade.SellCrop:
@@ -834,6 +1006,14 @@ namespace BorderCollieRanch
                     return Coins < RanchEnergy.DogFoodPrice ? "金币不足。" : null;
                 case Trade.BuySapling:
                     return Coins < RanchLand.TreePrice ? "金币不足。" : null;
+                case Trade.BuyHoe:
+                    return Land.AdvancedHoe ? "已经拥有高级锄头。" : Coins < RanchLand.HoePrice ? "金币不足。" : null;
+                case Trade.BuySheepFeed:
+                    return Coins < SheepFeedPrice ? "金币不足。" : null;
+                case Trade.BuyFertilizer:
+                    return Coins < RanchLand.FertilizerPrice ? "金币不足。" : null;
+                case Trade.SellWood:
+                    return Land.Wood == 0 ? "背包里没有木材。" : null;
                 case Trade.KeepSeed:
                     return Produce < SeedWheatCost ? $"留种需要 {SeedWheatCost} 株小麦。" : null;
                 case Trade.BuyLamb:
@@ -856,6 +1036,16 @@ namespace BorderCollieRanch
 
             switch (trade)
             {
+                case Trade.SellPumpkin:
+                    Pumpkins--;
+                    Coins += PumpkinPrice;
+                    Sold = true;
+                    break;
+                case Trade.SellGold:
+                    Gold--;
+                    Coins += RanchMineProgress.GoldPrice;
+                    Sold = true;
+                    break;
                 case Trade.SellWool:
                     Wool--;
                     Coins += config.woolPrice;
@@ -895,6 +1085,23 @@ namespace BorderCollieRanch
                 case Trade.BuySapling:
                     Coins -= RanchLand.TreePrice;
                     Land.AddSapling();
+                    break;
+                case Trade.BuyHoe:
+                    Coins -= RanchLand.HoePrice;
+                    Land.UpgradeHoe();
+                    break;
+                case Trade.BuySheepFeed:
+                    Coins -= SheepFeedPrice;
+                    SheepFeed++;
+                    break;
+                case Trade.BuyFertilizer:
+                    Coins -= RanchLand.FertilizerPrice;
+                    Land.AddFertilizer();
+                    break;
+                case Trade.SellWood:
+                    Land.SellWood();
+                    Coins += RanchLand.WoodPrice;
+                    Sold = true;
                     break;
                 case Trade.KeepSeed:
                     Produce -= SeedWheatCost;

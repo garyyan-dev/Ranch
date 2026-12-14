@@ -155,7 +155,6 @@ MonoBehaviour:
   sprites: {fileID: 2800000, guid: 65d4df0ebe8eb419fadcea7be18f187d, type: 3}
   chineseFont: {fileID: 12800000, guid: e2c54027fe76f4e6585996cd0693669f, type: 3}
   hudPrefab: {fileID: 1197272196168553700, guid: 117ae8818471843d4a206d63d0f74bb8, type: 3}
-  spriteShader: {fileID: 4800000, guid: 13c02b14c4d048fa9653293d54f6e0e1, type: 3}
 --- !u!4 &520453243
 Transform:
   m_ObjectHideFlags: 0
@@ -182,9 +181,8 @@ GameObject:
   - component: {fileID: 1227861691}
   - component: {fileID: 1227861688}
   - component: {fileID: 1227861690}
-  - component: {fileID: 1227861689}
   m_Layer: 0
-  m_Name: "\u50CF\u7D20\u76F8\u673A"
+  m_Name: "\u7267\u573A\u4FEF\u89C6\u76F8\u673A"
   m_TagString: MainCamera
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -235,36 +233,12 @@ Camera:
   m_TargetDisplay: 0
   m_TargetEye: 3
   m_HDR: 0
-  m_AllowMSAA: 0
+  m_AllowMSAA: 1
   m_AllowDynamicResolution: 0
   m_ForceIntoRT: 0
   m_OcclusionCulling: 1
   m_StereoConvergence: 10
   m_StereoSeparation: 0.022
---- !u!114 &1227861689
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1227861687}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: c88f5cead0c0b2a4eb05b5900433f8d1, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  m_ComponentVersion: 1
-  m_AssetsPPU: 16
-  m_RefResolutionX: 416
-  m_RefResolutionY: 234
-  m_CropFrame: 4
-  m_GridSnapping: 2
-  m_FilterMode: 1
-  m_UpscaleRT: 0
-  m_PixelSnapping: 0
-  m_CropFrameX: 0
-  m_CropFrameY: 0
-  m_StretchFill: 0
 --- !u!81 &1227861690
 AudioListener:
   m_ObjectHideFlags: 0
@@ -281,8 +255,8 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1227861687}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 13, y: 12.65, z: -10}
+  m_LocalRotation: {x: 0.44721362, y: 0, z: 0, w: 0.8944272}
+  m_LocalPosition: {x: 13, y: 19.2, z: 1.4125004}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []

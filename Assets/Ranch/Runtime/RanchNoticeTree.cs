@@ -30,7 +30,7 @@ namespace BorderCollieRanch
         public readonly Node Crops;
         public readonly Node Wheat;
         public readonly Node Corn;
-        public readonly Node Sheep;
+        public readonly Node Sheep, Gold, Pumpkins;
 
         public RanchNoticeTree()
         {
@@ -40,6 +40,8 @@ namespace BorderCollieRanch
             Crops = new Node(Goods);
             Wheat = new Node(Crops);
             Corn = new Node(Crops);
+            Gold = new Node(Goods);
+            Pumpkins = new Node(Crops);
             Sheep = new Node(Sell);
         }
 
@@ -48,6 +50,8 @@ namespace BorderCollieRanch
             Wool.SetLeafCount(run.Wool);
             Wheat.SetLeafCount(run.Produce);
             Corn.SetLeafCount(run.Corn);
+            Gold.SetLeafCount(run.Gold);
+            Pumpkins.SetLeafCount(run.Pumpkins);
             int sellableSheep = 0;
             if (!run.CanTradeWhileGrazing)
                 foreach (Sheep sheep in run.Flock)
@@ -59,13 +63,15 @@ namespace BorderCollieRanch
 
     internal readonly struct RanchPendingWork
     {
-        public readonly int Shear, Harvest, Grain, Wool;
-        public bool Any => Shear + Harvest + Grain + Wool > 0;
+        public readonly int Shear, Harvest, Melons, Grain, Wool;
+        public bool Any => Shear + Harvest + Melons + Grain + Wool > 0;
 
         public RanchPendingWork(RanchSession run, RanchConfig config, bool includeSales = true)
         {
             Shear = run.Flock.Count(sheep => sheep.CanShear(config));
-            Harvest = (run.Crop == CropStage.Ready ? run.CropPlantsRemaining : 0) + run.Land.ReadyYield(run.Day);
+            var ripe = run.Land.ReadyYield(run.Day);
+            Harvest = (run.Crop == CropStage.Ready ? run.CropPlantsRemaining : 0) + ripe.grain;
+            Melons = ripe.melons;
             Grain = includeSales ? run.Produce + run.Corn : 0;
             Wool = includeSales ? run.Wool : 0;
         }

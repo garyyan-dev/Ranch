@@ -144,15 +144,16 @@ namespace BorderCollieRanch
             {
                 ("WASD / E", "移动和互动。清晨开门，傍晚羊群回齐后关门。"),
                 ("H / 左键 / R", "赶羊、派出牧犬、召回牧犬。左键点田边可派狗守田。羊吃饱后按 H 收牧。"),
-                ("放牧与集市", "羊开始吃草后，可以收割、播种或和林姨交易。"),
+                ("放牧与集市", $"集市黄金每块卖 {RanchMineProgress.GoldPrice} 金币。C 骑车进城，E 摆摊，凌晨 1 至 4 点进货。"),
                 ("羊毛订单", $"第 {RanchSession.MarketOrderDay} 天收牧后可交 {RanchSession.MarketOrderWool} 份羊毛，得 {RanchSession.MarketOrderReward} 金币。订单可选，未交付不扣分。"),
                 ("耕作与羊毛", $"播种后第 {config.cropDays + 1} 天收割。成年羊完成 {config.woolDays} 天放牧后可剪毛。"),
+                ("山坡钥匙", "三日结算向林姨领钥匙。过桥往东北走，到山坡门按 E 开锁。"),
                 ("B / Esc", "查看羊群和库存，或者暂停并保存回主菜单。"),
                 ("第 10 天结算", "每枚金币计 1 分，库存和牧场资产按市价计分。")
             };
             for (int i = 0; i < rules.Length; i++)
             {
-                float y = -112 - i * 63;
+                float y = -97 - i * 57;
                 RanchUi.Paint(subpage, "规则分隔", RanchUi.Left, new Vector2(36, y), new Vector2(844, 1), RanchUi.Line);
                 RanchUi.Text(subpage, chineseFont, rules[i].key, new Vector2(40, y - 10), new Vector2(188, 46), 19, RanchUi.Gold, true);
                 RanchUi.Text(subpage, chineseFont, rules[i].detail, new Vector2(220, y - 10), new Vector2(656, 46), 18, RanchUi.Cream);

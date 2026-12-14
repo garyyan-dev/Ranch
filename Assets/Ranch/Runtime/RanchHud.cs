@@ -30,6 +30,8 @@ namespace BorderCollieRanch
         readonly RanchHudLayout layout;
         readonly RanchEnergyMeter playerEnergy, dogEnergy;
         readonly RanchLandHud landHud;
+        readonly RectTransform mineDot, keyDot;
+        readonly Button town;
         readonly RectTransform growthCard;
         readonly Text growthTitle;
         readonly Text growthDetail;
@@ -80,6 +82,10 @@ namespace BorderCollieRanch
             float split = (float)RanchMap.OriginalWidth / RanchMap.Width;
             MinimapSection(terrain, 0f, split);
             MinimapSection(eastMeadow, split, 1f);
+            mineDot = ImageAt(layout.MapTerrain, "小地图金矿", BottomLeft, Center, Vector2.zero, new Vector2(7, 7), Accent, true, false);
+            keyDot = ImageAt(layout.MapTerrain, "山坡钥匙", BottomLeft, Center, MapPoint(RanchMap.HillGate), new Vector2(8, 8), Accent, true, false);
+            town = ButtonAt((RectTransform)layout.Gameplay.transform, "C 骑车进城", TopRight, TopRight, new Vector2(-13, -222),
+                new Vector2(157, 37), game.VisitTown, false, out _);
             layout.Inventory.onClick.AddListener(OpenInventory);
             layout.Store.onClick.AddListener(game.TryOpenMarket);
             layout.Herd.onClick.AddListener(game.ToggleHerding);
@@ -103,6 +109,7 @@ namespace BorderCollieRanch
             Location("木桥", RanchMap.BridgeSign);
             Location("草原", RanchMap.PastureSign);
             Location("集市", RanchMap.MarketSign);
+            Location("进城", RanchMap.Trike + new Vector2(2.38f, .38f));
             Location("山坡", RanchMap.HillSign);
             Location("房屋", RanchMap.HouseDoor + Vector2.up * 2.3f);
             Location("东侧草原", new Vector2(47f, 17.6f));
@@ -205,7 +212,7 @@ namespace BorderCollieRanch
                 RanchSpeaker.Merchant => RanchMap.Market + new Vector2(.7f, .52f),
                 _ => sim.Player
             };
-            Vector3 screen = camera.WorldToScreenPoint(actor + Vector2.up * 1.38f);
+            Vector3 screen = camera.WorldToScreenPoint(RanchStage.World(actor + Vector2.up * 1.38f));
             Rect bounds = camera.pixelRect;
             bool visible = ActiveModal == Modal.None && Time.unscaledTime < speechUntil && bounds.Contains(screen);
             speechBox.gameObject.SetActive(visible);
@@ -217,7 +224,7 @@ namespace BorderCollieRanch
                 RanchSpeaker.Merchant => "林姨",
                 _ => "牧羊人"
             });
-            RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, null, out Vector2 point);
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, canvas.worldCamera, out Vector2 point);
             Rect whole = root.rect;
             speechBox.anchoredPosition = new Vector2(Mathf.Clamp(point.x, whole.xMin + 137f, whole.xMax - 137f),
                 Mathf.Clamp(point.y, whole.yMin + 148f, whole.yMax - 75f));
@@ -277,6 +284,7 @@ namespace BorderCollieRanch
                 RanchUi.SetBadge(layout.StoreCount, game.Notices.Store.Count);
             }
             growthCard.gameObject.SetActive(showHud && Time.unscaledTime < growthUntil);
+            town.interactable = game.Work == RanchWork.None && !run.SeasonCompleted;
             layout.Pause.interactable = game.Work == RanchWork.None;
             layout.Pasture.gameObject.SetActive(run.HillUnlocked && (run.Phase is DayPhase.Morning or DayPhase.Outbound) &&
                 run.GrazedCount < run.Flock.Count);
@@ -302,6 +310,8 @@ namespace BorderCollieRanch
             Set(layout.Capacity, $"羊圈 {run.Flock.Count}/{run.Capacity}");
             Set(layout.Objective, (run.Phase switch
             {
+                DayPhase.Morning when run.HasHillKey => "带钥匙过桥，向东北走。\n到金色标记按 E 开锁。",
+                DayPhase.Outbound when run.HasHillKey && sim.Player.x >= RanchMap.EastBank => "北边山坡门有金色钥匙，走近按 E 开锁。",
                 DayPhase.Morning when run.LambsArrivedToday > 0 => "打开羊圈，带昨晚买的小羊一起放牧。",
                 DayPhase.Morning when run.Crop == CropStage.Ready && run.CropReadyDay == run.Day => $"补种的{run.CropName}成熟了，今天可以收割。",
                 DayPhase.Morning when run.Crop == CropStage.Empty && (run.Seeds > 0 || run.CornSeeds > 0) => "手里还有种子，可以去庄稼地播种。",
@@ -379,18 +389,19 @@ namespace BorderCollieRanch
             }
             RefreshSpeech(sim, camera);
             RefreshRaidNotice(sim, camera, showHud);
+            Vector2 focus = RanchStage.Ground(camera, camera.pixelRect.center);
             foreach (var (text, world) in locationLabels)
             {
-                Vector3 screen = camera.WorldToScreenPoint(world);
-                Vector2 offset = world - (Vector2)camera.transform.position;
+                Vector3 screen = camera.WorldToScreenPoint(RanchStage.World(world));
+                Vector2 offset = world - focus;
                 bool onTerrain = Mathf.Abs(offset.x) < RanchMap.ViewWidthPixels / (2f * RanchMap.Ppu) - .8f &&
                     Mathf.Abs(offset.y) < RanchMap.ViewHeightPixels / (2f * RanchMap.Ppu) - .45f;
-                bool visible = onTerrain && screen.x > 45 && screen.x < Screen.width - 45 &&
-                    screen.y > 83 && screen.y < Screen.height - 92;
+                bool visible = onTerrain && screen.x > 45 && screen.x < canvas.pixelRect.width - 45 &&
+                    screen.y > 70 * canvas.scaleFactor && screen.y < canvas.pixelRect.height - 56 * canvas.scaleFactor;
                 text.gameObject.SetActive(visible && ActiveModal is Modal.None or Modal.Story);
                 if (visible)
                 {
-                    RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, null, out Vector2 point);
+                    RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, canvas.worldCamera, out Vector2 point);
                     text.rectTransform.anchoredPosition = point;
                     text.fontSize = Mathf.Clamp(Mathf.RoundToInt(camera.pixelHeight / 36f / canvas.scaleFactor), 11, 18);
                 }
@@ -416,14 +427,14 @@ namespace BorderCollieRanch
                 CropRaidStage.Chasing => $"牧犬正赶去拦{sheep}",
                 _ => $"牧犬正在把{sheep}赶回路上"
             });
-            Vector3 screen = camera.WorldToScreenPoint(sim.CropRaider.Position + Vector2.up * 1.05f);
+            Vector3 screen = camera.WorldToScreenPoint(RanchStage.World(sim.CropRaider.Position + Vector2.up * 1.05f));
             Rect bounds = camera.pixelRect;
             bool visible = screen.x > bounds.xMin + 18 && screen.x < bounds.xMax - 18 &&
                 screen.y > bounds.yMin + 18 && screen.y < bounds.yMax - 18;
             raidMarker.gameObject.SetActive(visible);
             if (visible)
             {
-                RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, null, out Vector2 point);
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(root, screen, canvas.worldCamera, out Vector2 point);
                 raidMarker.anchoredPosition = point;
             }
         }
@@ -450,6 +461,11 @@ namespace BorderCollieRanch
             };
             layout.PlayerDot.anchoredPosition = MapPoint(sim.Player);
             layout.DogDot.anchoredPosition = MapPoint(sim.Dog);
+            keyDot.gameObject.SetActive(run.HasHillKey);
+            keyDot.localScale = Vector3.one * (1 + .2f * Mathf.Sin(Time.time * 5));
+            mineDot.gameObject.SetActive(run.Mine.Discovered || game.ShowMineHint);
+            if (mineDot.gameObject.activeSelf)
+                mineDot.anchoredPosition = MapPoint(RanchMap.LandCenter(run.Mine.Cell));
             while (sheepDots.Count < run.Flock.Count)
             {
                 RectTransform dot = Object.Instantiate(layout.SheepDot, layout.MapTerrain).rectTransform;
@@ -468,6 +484,7 @@ namespace BorderCollieRanch
 
         static string TaskProgress(RanchSession run)
         {
+            if (run.HasHillKey && run.Phase == DayPhase.Morning) return "山坡钥匙  × 1";
             if (run.Phase == DayPhase.Morning && run.HillUnlocked)
             {
                 var (river, hill) = run.PastureGrassPercentages();
@@ -526,28 +543,30 @@ namespace BorderCollieRanch
             storyProgress.sizeDelta = new Vector2(300f * progress, 3f);
             Set(storyLine, progress < .33f ? "傍晚，林姨收起摊子，递给你一把山坡草场的钥匙。" :
                 progress < .69f ? $"林姨：{RanchMerchantDialogue.Text(MerchantLine.HillStory)}" :
-                "山坡草场开放 · 林姨的第一单：交两份羊毛，领十六枚金币。");
+                "获得山坡钥匙 · 明早过桥向东北走，到山坡门按 E 开锁。");
         }
 
-        public void OpenFeed()
+        public void OpenFeed(bool useFeed = false)
         {
             RanchSession run = game.Sim.Session;
             StartModal(Modal.Feed, new Vector2(630, 470));
-            ModalTitle("羊圈食槽", $"每只小羊每天可吃一次，{RanchSession.FeedWheatCost} 株小麦换半天成长。");
-            TextAt(modalBody, $"背包剩余 {run.Produce} 株小麦", TopLeft, TopLeft, new Vector2(37, -111),
-                new Vector2(520, 28), 17, Accent);
+            ModalTitle("羊圈食槽", "每只小羊每天可补喂一次。");
+            ButtonAt(modalBody, $"小麦 {run.Produce} 株 · 加半天", TopLeft, TopLeft, new Vector2(37, -107),
+                new Vector2(270, 36), () => OpenFeed(false), !useFeed, out _);
+            ButtonAt(modalBody, $"羊饲料 {run.SheepFeed} 份 · 加一天", TopLeft, TopLeft, new Vector2(322, -107),
+                new Vector2(270, 36), () => OpenFeed(true), useFeed, out _);
             int index = 0;
             foreach (Sheep sheep in run.Flock)
             {
                 if (sheep.Adult)
                     continue;
                 Sheep choice = sheep;
-                string blocked = run.FeedBlock(choice);
+                string blocked = run.FeedBlock(choice, useFeed);
                 string state = choice.LastFeedDay == run.Day ? "已喂" : RanchMap.InPen(choice.Position, run.Expanded) ?
                     $"成长 {choice.Growth:0.#}/{game.Sim.Config.lambDays}" : "还没回圈";
                 Button button = ButtonAt(modalBody, $"{choice.Name} · {state}", TopLeft, TopLeft,
                     new Vector2(37 + index % 2 * 285, -151 - index / 2 * 46), new Vector2(270, 40),
-                    () => game.FeedLamb(choice), false, out _);
+                    () => game.FeedLamb(choice, useFeed), false, out _);
                 button.interactable = blocked == null;
                 index++;
             }
@@ -607,9 +626,10 @@ namespace BorderCollieRanch
             var items = new List<string>();
             if (pending.Shear > 0) items.Add($"待剪 {pending.Shear} 只");
             if (pending.Harvest > 0) items.Add($"待收 {pending.Harvest} 株");
+            if (pending.Melons > 0) items.Add($"待收瓜 {pending.Melons} 个");
             if (pending.Grain > 0) items.Add($"待售粮食 {pending.Grain} 株");
             if (pending.Wool > 0) items.Add($"待售羊毛 {pending.Wool} 份");
-            RanchUi.Text(note, font, string.Join("   ·   ", items), new Vector2(14, -72),
+            RanchUi.Text(note, font, string.Join("  ", items), new Vector2(14, -72),
                 new Vector2(width - 28, 24), 15, RanchUi.Soft);
         }
 
@@ -623,7 +643,7 @@ namespace BorderCollieRanch
             (string label, long value)[] stats =
             {
                 ("金币", score.Coins), ("羊群", score.Sheep), ("羊毛", score.Wool), ("小麦", score.Wheat),
-                ("玉米", score.Corn), ("种子", score.Seeds), ("牧犬", score.Dogs), ("羊圈扩建", score.Pen)
+                ("玉米与瓜果", score.Corn + score.Melons), ("种子、木材与黄金", score.Seeds + score.Wood + score.Gold), ("牧犬", score.Dogs), ("羊圈扩建", score.Pen)
             };
             for (int i = 0; i < stats.Length; i++)
             {
@@ -712,7 +732,7 @@ namespace BorderCollieRanch
         public void OpenGuide()
         {
             panelParent = ActiveModal;
-            StartModal(Modal.Guide, new Vector2(600, 480));
+            StartModal(Modal.Guide, new Vector2(625, 565));
             ModalTitle("玩法说明", "羊群开始吃草后，可以照料田地或逛集市。");
             string[] notes =
             {
@@ -721,10 +741,12 @@ namespace BorderCollieRanch
                 "左键点田边可让牧犬守田，提前拦住跑偏的羊。",
                 $"第 {RanchSession.MarketOrderDay} 天起交 {RanchSession.MarketOrderWool} 份羊毛得 {RanchSession.MarketOrderReward} 金币，未交付不扣分。",
                 $"食槽补喂需要 {RanchSession.FeedWheatCost} 株小麦，小羊长大进度加半天。",
+                "三日结算领钥匙，过桥往东北走，到山坡门按 E 开锁。",
+                "C 骑车进城，E 摆摊。菜市场凌晨 1 至 4 点进货。",
                 "B 打开背包，Esc 暂停，可以保存后回到开始界面。"
             };
             for (int i = 0; i < notes.Length; i++)
-                TextAt(modalBody, notes[i], TopLeft, TopLeft, new Vector2(38, -135 - i * 46), new Vector2(522, 30), 17, Bright);
+                TextAt(modalBody, notes[i], TopLeft, TopLeft, new Vector2(38, -124 - i * 43), new Vector2(522, 30), 17, Bright);
             ButtonAt(modalBody, "返回", BottomRight, BottomRight, new Vector2(-37, 32), new Vector2(150, 44), BackFromPanel, true, out _);
         }
 
@@ -763,7 +785,7 @@ namespace BorderCollieRanch
             DrawPending(pending, new Vector2(37, -416), 511);
             ButtonAt(modalBody, "返回牧场", BottomLeft, BottomLeft, new Vector2(37, 32), new Vector2(152, 47), Close, false, out _);
             ButtonAt(modalBody, "再玩一次", Bottom, Bottom, new Vector2(0, 32), new Vector2(118, 47), game.Restart, false, out _);
-            ButtonAt(modalBody, "开启下一阶段", BottomRight, BottomRight, new Vector2(-37, 32), new Vector2(174, 47),
+            ButtonAt(modalBody, "向林姨领钥匙", BottomRight, BottomRight, new Vector2(-37, 32), new Vector2(174, 47),
                 game.ContinueAfterSummary, true, out _);
         }
 

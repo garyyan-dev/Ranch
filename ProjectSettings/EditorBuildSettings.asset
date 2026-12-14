@@ -14,6 +14,9 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Ranch/Scenes/RanchHouse.unity
     guid: 7cf4debc2f564536a07eb3f21fba2670
+  - enabled: 1
+    path: Assets/Ranch/Scenes/RanchMine.unity
+    guid: a9144fd61ad24ff5a0cad8980bd57895
   m_configObjects:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 2bcd2660ca9b64942af0de543d8d7100, type: 3}
   m_UseUCBPForAssetBundles: 0

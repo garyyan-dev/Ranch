@@ -10,18 +10,21 @@ namespace BorderCollieRanch
     {
         public string SeasonId;
         public long FinishedUtc;
-        public long Coins, Sheep, Wool, Wheat, Corn, Seeds, Dogs, Pen;
-        public long Total => Coins + Sheep + Wool + Wheat + Corn + Seeds + Dogs + Pen;
+        public long Coins, Sheep, Wool, Wheat, Corn, Seeds, Dogs, Pen, Wood, Gold, Melons;
+        public long Total => Coins + Sheep + Wool + Wheat + Corn + Seeds + Dogs + Pen + Wood + Gold + Melons;
 
         public static RanchScore Calculate(RanchSession run, RanchConfig config)
         {
             var score = new RanchScore
             {
                 SeasonId = run.SeasonId,
+                Gold = (long)run.Gold * RanchMineProgress.GoldPrice,
+                Melons = (long)run.Melons * RanchSession.MelonCost + (long)run.Pumpkins * RanchSession.PumpkinPrice,
                 Coins = run.Coins, Wool = (long)run.Wool * config.woolPrice,
                 Wheat = run.CropSalePrice, Corn = run.CornSalePrice,
-                Seeds = (long)run.Seeds * config.seedPrice + (long)run.CornSeeds * config.cornSeedPrice,
-                Pen = run.Expanded ? config.expansionPrice : 0
+                Seeds = (long)run.Seeds * config.seedPrice + (long)run.CornSeeds * config.cornSeedPrice +
+                    (long)run.MelonSeeds * RanchSession.MelonSeedCost,
+                Pen = run.Expanded ? config.expansionPrice : 0, Wood = (long)run.Land.Wood * RanchLand.WoodPrice
             };
             foreach (Sheep sheep in run.Flock)
                 score.Sheep += sheep.Adult ? config.adultPrice : config.lambPrice;

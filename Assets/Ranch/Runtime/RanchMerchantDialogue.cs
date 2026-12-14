@@ -55,7 +55,7 @@ namespace BorderCollieRanch
         public static MerchantLine Reminder(RanchPendingWork pending)
         {
             bool selling = pending.Grain + pending.Wool > 0;
-            return (pending.Shear > 0, pending.Harvest > 0, selling) switch
+            return (pending.Shear > 0, pending.Harvest + pending.Melons > 0, selling) switch
             {
                 (true, true, true) => MerchantLine.RemindAll,
                 (true, true, false) => MerchantLine.RemindShearHarvest,

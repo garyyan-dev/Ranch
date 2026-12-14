@@ -64,10 +64,10 @@ namespace BorderCollieRanch
 
         public bool CanRest(DogBreed breed) => Player < Full || Dog(breed) < Full;
 
-        public void Rest(DogBreed breed)
+        public void Rest(DogBreed breed, bool withDog)
         {
             Player = Mathf.Min(Full, Player + RestGain);
-            dogs[(int)breed] = Mathf.Min(Full, Dog(breed) + RestGain);
+            if (withDog) dogs[(int)breed] = Mathf.Min(Full, Dog(breed) + RestGain);
         }
 
         public bool Eat()

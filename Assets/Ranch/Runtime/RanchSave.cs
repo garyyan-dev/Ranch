@@ -29,11 +29,15 @@ namespace BorderCollieRanch
         public string[] DogNames;
         public RanchEnergySave Energy;
         public RanchLandSave Land;
+        public RanchMineSave Mine;
+        public int SheepFeed, Gold, Melons, MelonSeeds, Pumpkins, FineDebt, CustomersServed;
+        public bool HillUnlocked;
+        public RanchTownState Town;
         public int NextId, MaturedLambCount, LambsBoughtTonight, LambsArrivedToday;
         public DayPhase Phase;
         public CropStage Crop;
         public float CropGrowth;
-        public bool Expanded, RecoveredStray, Sheared, Harvested, Sold, Reinvested;
+        public bool Expanded, RecoveredStray, Sheared, Harvested, Sold, Reinvested, CropFertilized;
         public bool ServiceGateOpen, MarketOrderDelivered, GrazingOnHill, StageIntroSeen;
         public bool[] CropPlants;
         public float[] PastureGrass, PastureWear;
@@ -43,6 +47,8 @@ namespace BorderCollieRanch
         {
             if (Day < 1 || !Enum.IsDefined(typeof(DayPhase), Phase) || !Enum.IsDefined(typeof(CropStage), Crop) ||
                 !Enum.IsDefined(typeof(CropKind), CropKind) || !RanchDog.IsValid(ActiveDog) ||
+                Gold < 0 || Melons < 0 || MelonSeeds < 0 || CustomersServed < 0 || CustomersServed > 3 ||
+                Pumpkins < 0 || FineDebt < 0 || Town != null && !Town.Valid(Melons, Pumpkins) ||
                 Coins < 0 || Wool < 0 || Produce < 0 || Seeds < 0 || Corn < 0 || CornSeeds < 0 || Flock == null || Flock.Length == 0 ||
                 CropPlants?.Length != RanchMap.CropPlantCount ||
                 PastureGrass?.Length is not (RanchMap.OriginalGrassPatchCount or RanchMap.GrassPatchCount))
@@ -61,10 +67,11 @@ namespace BorderCollieRanch
     [Serializable]
     public sealed class RanchSave
     {
-        const int CurrentVersion = 5;
+        const int CurrentVersion = 9;
         public int Version;
         public RanchSessionSave Session;
-        public bool Indoors;
+        public bool Indoors, DogStayedOutside;
+        public bool InMine, InTown;
         public Vector2 Player, Dog, DogTarget;
         public float Time, PlayerFacing, DogFacing;
         public DogMode DogMode;
@@ -98,6 +105,21 @@ namespace BorderCollieRanch
                     }
                     if (save.Version < 5)
                         save.Session.Land = null;
+                    if (save.Version < 6)
+                    {
+                        save.Session.Mine = null;
+                        save.InMine = false;
+                    }
+                    if (save.Version < 7)
+                    {
+                        // Keep access to existing hill farms and in-progress grazing trips.
+                        var run = save.Session;
+                        run.HillUnlocked = run.Day > RanchSession.OpeningDays &&
+                            (run.GrazingOnHill || run.Land?.Tiles?.Exists(tile => RanchMap.OnHill(RanchMap.LandCenter(tile.Cell))) == true);
+                        run.Melons = run.Phase == DayPhase.Completed ? 0 : 1;
+                    }
+                    if (save.Version < 8)
+                        save.Session.Town = null;
                     if (string.IsNullOrWhiteSpace(save.Session.SeasonId))
                     {
                         using var hash = SHA256.Create();

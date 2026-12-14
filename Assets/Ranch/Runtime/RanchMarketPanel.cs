@@ -14,8 +14,8 @@ namespace BorderCollieRanch
         readonly Text balance, grazingStatus, feedback, receipt;
         readonly Button buyTab, sellTab;
         readonly Text sellCount;
-        readonly Text[] categoryCounts = new Text[5];
-        readonly Button[] categoryTabs = new Button[5];
+        readonly Text[] categoryCounts = new Text[6];
+        readonly Button[] categoryTabs = new Button[6];
         readonly List<Listing> listings = new();
         RectTransform grid;
         RectTransform selection;
@@ -23,7 +23,7 @@ namespace BorderCollieRanch
         bool selling;
         int category;
 
-        enum Category { All, Seeds, Livestock, Dogs, Food, Produce, Wool, Orders }
+        enum Category { All, Seeds, Livestock, Dogs, Food, Produce, Wool, Orders, Gold }
 
         static readonly (Category Value, string Label)[] BuyCategories =
         {
@@ -32,7 +32,7 @@ namespace BorderCollieRanch
         static readonly (Category Value, string Label)[] SellCategories =
         {
             (Category.All, "全部"), (Category.Produce, "作物"), (Category.Wool, "羊毛"),
-            (Category.Livestock, "成年羊"), (Category.Orders, "订单")
+            (Category.Livestock, "成年羊"), (Category.Orders, "订单"), (Category.Gold, "黄金")
         };
 
         sealed class Listing
@@ -58,7 +58,7 @@ namespace BorderCollieRanch
             for (int i = 0; i < categoryTabs.Length; i++)
             {
                 int index = i;
-                categoryTabs[i] = RanchUi.Button(pane, font, "", new Vector2(26 + i * 127, -153), new Vector2(117, 34),
+                categoryTabs[i] = RanchUi.Button(pane, font, "", new Vector2(26 + i * 105, -153), new Vector2(97, 34),
                     () => ChangeCategory(index));
                 categoryCounts[i] = RanchUi.CountBadge(categoryTabs[i], font, rounded);
             }
@@ -131,6 +131,7 @@ namespace BorderCollieRanch
                         Category.All => notices.Sell.Count,
                         Category.Produce => notices.Crops.Count,
                         Category.Wool => notices.Wool.Count,
+                        Category.Gold => notices.Gold.Count,
                         Category.Livestock => notices.Sheep.Count,
                         _ => 0
                     };
@@ -149,6 +150,9 @@ namespace BorderCollieRanch
                     run.MarketOrderDelivered ? woolStock : $"{woolStock}\n可留 {orderWool} 份给林姨。{orderComparison}", confirmation: saleWarning);
                 TradeItem(Trade.SellCrop, "小麦", $"+{run.CropSalePrice} 金币", "麦", $"现有 {run.Produce} 株，卖出全部小麦。", game.CropPortrait(CropKind.Wheat));
                 TradeItem(Trade.SellCorn, "玉米", $"+{run.CornSalePrice} 金币", "米", $"现有 {run.Corn} 株，卖出全部玉米。", game.CropPortrait(CropKind.Corn));
+                TradeItem(Trade.SellPumpkin, "南瓜", $"+{RanchSession.PumpkinPrice} 金币", "瓜", $"现有 {run.Pumpkins} 个南瓜，每次出售 1 个。");
+                TradeItem(Trade.SellGold, "黄金", $"+{RanchMineProgress.GoldPrice} 金币", "金", $"现有 {run.Gold} 块黄金，每次出售 1 块。");
+                TradeItem(Trade.SellWood, "木材", $"+{RanchLand.WoodPrice} 金币", "木", $"现有 {run.Land.Wood} 份，每次出售 1 份。");
                 TradeItem(Trade.KeepSeed, "小麦留种", $"−{RanchSession.SeedWheatCost} 株小麦", "种", "从库存小麦中留下 1 份种子。", game.CropPortrait(CropKind.Wheat));
                 bool orderPreview = run.CanPreviewMarketOrder;
                 if (Includes(Category.Orders) && !run.MarketOrderDelivered)
@@ -174,6 +178,12 @@ namespace BorderCollieRanch
                 TradeItem(Trade.BuyCornSeed, "玉米种子", $"{config.cornSeedPrice} 金币", "米", "在空的庄稼地播种。收获的玉米单独入包。", game.CropPortrait(CropKind.Corn));
                 TradeItem(Trade.BuySapling, "树苗", $"{RanchLand.TreePrice} 金币", "树",
                     $"现有 {run.Land.Saplings} 株。用种树工具栽在空草地上，{RanchLand.TreeDays} 天后长成树。");
+                TradeItem(Trade.BuyHoe, "高级锄头", run.Land.AdvancedHoe ? "已拥有" : $"{RanchLand.HoePrice} 金币", "锄",
+                    "永久升级。开垦和播种各少消耗 2 点体力。按住 Shift 可批量开垦。");
+                TradeItem(Trade.BuyFertilizer, "化肥", $"{RanchLand.FertilizerPrice} 金币", "肥",
+                    $"现有 {run.Land.Fertilizer} 份。让庄稼提前一天成熟，每批作物可用一次。");
+                TradeItem(Trade.BuySheepFeed, "羊饲料", $"{RanchSession.SheepFeedPrice} 金币", "饲",
+                    $"现有 {run.SheepFeed} 份。在羊圈食槽喂一份，小羊增加一天成长。");
                 TradeItem(Trade.BuyMeal, "餐食", $"{RanchEnergy.MealPrice} 金币", "餐",
                     $"现有 {run.Energy.Meals} 份。回屋在餐桌吃一份，恢复 {RanchEnergy.MealGain} 点体力。");
                 TradeItem(Trade.BuyDogFood, "狗粮", $"{RanchEnergy.DogFoodPrice} 金币", "犬",
@@ -222,9 +232,10 @@ namespace BorderCollieRanch
             {
                 Category group = trade switch
                 {
-                    Trade.BuySeed or Trade.BuyCornSeed or Trade.BuySapling => Category.Seeds,
-                    Trade.BuyMeal or Trade.BuyDogFood => Category.Food,
-                    Trade.SellCrop or Trade.SellCorn or Trade.KeepSeed => Category.Produce,
+                    Trade.BuySeed or Trade.BuyCornSeed or Trade.BuySapling or Trade.BuyHoe or Trade.BuyFertilizer => Category.Seeds,
+                    Trade.BuyMeal or Trade.BuyDogFood or Trade.BuySheepFeed => Category.Food,
+                    Trade.SellCrop or Trade.SellCorn or Trade.SellPumpkin or Trade.KeepSeed or Trade.SellWood => Category.Produce,
+                    Trade.SellGold => Category.Gold,
                     Trade.SellWool => Category.Wool,
                     _ => Category.Livestock
                 };
